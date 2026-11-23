@@ -1,0 +1,3 @@
+- insert:
+    - id: workspace-auto-memory
+      name: dsh-plugin-auto-memory
