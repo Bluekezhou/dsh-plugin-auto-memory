@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
         loading: '正在读取设置…', retry: '重新读取', loadError: '未能读取设置。请检查连接后重试。',
         denied: '当前连接无权管理工作区记忆设置。', invalid: '未能保存。请检查地址、模型 ID 和密钥格式。',
         saveError: '未能确认保存结果。请检查连接后重试。',
-        taskTitle: '记忆任务', offline: '暂时无法读取任务，已暂停提交。连接恢复后会自动刷新。', supplement: '补充说明', submitText: '提交说明', stale: '任务已更新或关闭，请查看最新状态。', taskError: '未能确认提交结果，请查看最新任务后重试。', dismiss: '关闭提示',
+        submitting: '正在提交…', taskTitle: '记忆任务', offline: '暂时无法读取任务，已暂停提交。连接恢复后会自动刷新。', supplement: '补充说明', submitText: '提交说明', stale: '任务已更新或关闭，请查看最新状态。', taskError: '未能确认提交结果，请查看最新任务后重试。', dismiss: '关闭提示',
       },
       en: {
         title: 'Workspace memory', intro: 'Saving memory, even an explicit “remember” request, requires intent recognition and a working JEV API key. JEV determines the action and scope; the conversation model extracts the content.',
@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
         loading: 'Loading settings…', retry: 'Reload settings', loadError: 'Could not load settings. Check the connection and try again.',
         denied: 'This connection cannot manage workspace memory settings.', invalid: 'Could not save. Check the URL, model ID and API key format.',
         saveError: 'Could not confirm the save. Check the connection and try again.',
-        taskTitle: 'Memory tasks', offline: 'Tasks are unavailable. Submission is paused until the next refresh.', supplement: 'Additional details', submitText: 'Submit details', stale: 'This task changed or closed. Check the latest state.', taskError: 'Submission could not be confirmed. Check the latest tasks before retrying.', dismiss: 'Dismiss notice',
+        submitting: 'Submitting…', taskTitle: 'Memory tasks', offline: 'Tasks are unavailable. Submission is paused until the next refresh.', supplement: 'Additional details', submitText: 'Submit details', stale: 'This task changed or closed. Check the latest state.', taskError: 'Submission could not be confirmed. Check the latest tasks before retrying.', dismiss: 'Dismiss notice',
       },
     };
     const css = `
@@ -172,19 +172,25 @@ window.__ModuleLoader__.load({
       .dsh-memory-tasks p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.dsh-memory-tasks .choices{display:flex;flex-wrap:wrap;gap:6px}
       .dsh-memory-tasks label{display:grid;gap:4px;min-width:0}.dsh-memory-tasks textarea{resize:vertical;box-sizing:border-box;width:100%;min-width:0;font:inherit;color:inherit;background:transparent;border:1px solid var(--dsw-alias-border-l2);border-radius:6px}
       .dsh-memory-tasks button{justify-self:start;max-width:100%;overflow-wrap:anywhere;color:inherit;font:inherit;background:transparent;border:1px solid var(--dsw-alias-border-l2);padding:6px 12px;border-radius:8px;cursor:pointer}.dsh-memory-tasks button:disabled{opacity:.6;cursor:default}
+      @media(hover:hover){.dsh-memory-tasks button:enabled:hover{background:var(--dsw-alias-interactive-bg-hover);border-color:var(--dsw-alias-label-secondary)}}
+      .dsh-memory-tasks button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+      .dsh-memory-tasks button:enabled:active,.dsh-memory-tasks button[data-pending]{background:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-module-platform)}
+      .dsh-memory-tasks button[data-pending]{opacity:1;cursor:progress}
       @media(pointer:coarse){.dsh-memory-tasks textarea{font-size:16px}.dsh-memory-tasks button{min-height:44px}}
     `;
-    function TaskCard({ card, busy, submit, t }) {
+    function TaskCard({ card, busy, pendingKey, submit, t }) {
       const [text, setText] = useState('');
-      const button = (label, value) => h('button', { type: 'button', key: value, disabled: busy || !value.trim(), onClick: () => submit(card, value) }, label);
+      const button = (label, value, key) => h('button', { type: 'button', key, disabled: busy || !value.trim(),
+        'data-pending': pendingKey === key ? '' : undefined, onClick: () => submit(card, value, key) }, label);
       return h('article', null, h('p', null, card.text),
-        !!card.options.length && h('div', { className: 'choices' }, card.options.map(o => button(o.label, o.value))),
+        !!card.options.length && h('div', { className: 'choices' }, card.options.map(o => button(o.label, o.value, `option:${o.value}`))),
         card.input && h('label', null, t('supplement'), h('textarea', { rows: 2, maxLength: 2048, value: text, disabled: busy,
           onChange: e => setText(e.target.value), onKeyDown: e => e.stopPropagation() })),
-        card.input && button(t('submitText'), text.trim()));
+        card.input && button(t('submitText'), text.trim(), 'input'),
+        h('span', { role: 'status', hidden: !pendingKey }, pendingKey ? t('submitting') : ''));
     }
     function TaskDock({ sessionId, t }) {
-      const [cards, setCards] = useState([]), [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
+      const [cards, setCards] = useState([]), [message, setMessage] = useState(''), [pending, setPending] = useState(null);
       const [offline, setOffline] = useState(false), action = useRef(null);
       useEffect(() => {
         const url = `/api/auto-memory/tasks?sessionId=${encodeURIComponent(sessionId)}`;
@@ -214,10 +220,10 @@ window.__ModuleLoader__.load({
             if (read === c) { read = null; if (readable() && !write) timer = setTimeout(refresh, delay); }
           }
         }
-        action.current = async ({ id, version }, value) => {
+        action.current = async ({ id, version }, value, key) => {
           if (write || stopped) return;
           clearTimeout(timer); read?.abort(); read = null;
-          const c = new AbortController(); write = c; setBusy(true); setMessage('');
+          const c = new AbortController(); write = c; setPending({ id, version, key }); setMessage('');
           const timeout = setTimeout(() => c.abort(), 30000);
           try {
             const r = await fetch('/api/auto-memory/tasks', { ...base, method: 'POST', signal: c.signal,
@@ -226,7 +232,7 @@ window.__ModuleLoader__.load({
             if (!stopped && [401, 403].includes(r.status)) setCards([]);
             else if (!stopped && (r.ok || r.status === 409)) setCards(prev => prev.filter(c => c.id !== id));
           } catch { if (!stopped) setMessage('taskError'); }
-          finally { clearTimeout(timeout); write = null; if (!stopped) { setBusy(false); setOffline(true); void refresh(); } }
+          finally { clearTimeout(timeout); write = null; if (!stopped) { setPending(null); setOffline(true); void refresh(); } }
         };
         void refresh(); document.addEventListener('visibilitychange', refresh);
         return () => { stopped = true; clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
@@ -234,7 +240,8 @@ window.__ModuleLoader__.load({
       return cards.length || message ? h('section', { className: 'dsh-memory-tasks', 'aria-label': t('taskTitle') }, h('style', null, taskCss),
         message && h('aside', null, h('p', { role: 'status' }, t(message)), h('button', { type: 'button', onClick: () => setMessage('') }, t('dismiss'))),
         offline && !!cards.length && h('p', { role: 'status' }, t('offline')),
-        cards.map(card => h(TaskCard, { key: `${card.id}:${card.version}`, card, busy: busy || offline, submit: (...args) => action.current?.(...args), t }))) : null;
+        cards.map(card => h(TaskCard, { key: `${card.id}:${card.version}`, card, busy: !!pending || offline,
+          pendingKey: pending?.id === card.id && pending.version === card.version ? pending.key : null, submit: (...args) => action.current?.(...args), t }))) : null;
     }
     function Page({ t, call }) {
       const [initial, setInitial] = useState(null), [error, setError] = useState(''), [attempt, setAttempt] = useState(0);

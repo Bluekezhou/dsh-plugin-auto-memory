@@ -177,6 +177,10 @@ test('dock reads its slot session only; controls post task versions outside chat
   cards=[{...row,version:8}]; answer({ok:false,status:409}); await submitted; await flush();
   assert.ok(nodes(f.draw(),'p').some(p=>p.children.includes('stale')));
   const clicked=nodes(f.drawCard(),'button')[0].props.onClick(); assert.equal(JSON.parse(requests.at(-1)[1].body).version,8);
+  const sending = f.drawCard();
+  assert.equal(nodes(sending,'button')[0].props['data-pending'],'');
+  assert.equal(nodes(sending,'button')[1].props['data-pending'],undefined);
+  assert.ok(nodes(sending,'span').some(n=>n.props.role==='status' && !n.props.hidden && n.children.includes('submitting')));
   assert.equal(JSON.parse(requests.at(-1)[1].body).value,'pick'); cards=[]; answer({ok:true,status:204}); await clicked; await flush();
   assert.equal(f.draw(),null); f.close(); assert.equal(f.listeners.size,0); assert.equal(f.timers.size,0);
 });
