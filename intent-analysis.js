@@ -1,0 +1,86 @@
+import { createHmac, randomBytes } from 'node:crypto';
+
+// The only journal writer for intent events. Never spread caller data into a record.
+export const PREFIX = '[memory-intent] ';
+export const POLICY = 'intent-v2';
+export const SCOPE_KEYS = Object.freeze(['session', 'project', 'system', 'unspecified']);
+export const SCORE_KEYS = Object.freeze(['maintain', 'forget', 'lookup', 'none']);
+const OUTCOMES = {
+  route: ['fast-path', 'filtered', 'classified', 'busy', 'interrupted'],
+  classify: ['classified', 'failed', 'filtered'],
+  lookup: ['found', 'no-match', 'failed'],
+  maintain: ['inspecting', 'saved', 'updated', 'skipped', 'clarify', 'failed', 'retired'],
+  selection: ['candidates', 'offered'], feedback: ['selected', 'confirmed', 'cancelled', 'expired'],
+  final: ['success', 'failed'],
+};
+const ENUMS = {
+  action: [...SCORE_KEYS, 'ambiguous', 'unavailable'], scope: ['session', 'project', 'system'],
+  reason: ['local_skip','accepted','below_threshold','close_scores','insufficient_signal','service_unavailable','aborted','duplicate','no-evidence','non-durable','policy-blocked','model-invalid','model-unavailable','storage-failed','version-conflict','committed','scope-unavailable','handoff-error','stale'],
+  path: ['local', 'fast-path', 'semantic', 'jev', 'pending'],
+};
+export const validPair = (stage, outcome) => typeof stage === 'string' && Object.hasOwn(OUTCOMES, stage) && OUTCOMES[stage].includes(outcome);
+const whole = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
+const plain = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify'], reason: [...ENUMS.reason, 'ambiguous_scope'],
+  intent: ['maintain', 'forget', 'lookup'], scope: SCOPE_KEYS, scopeSource: ['explicit', 'default', 'uncertain', 'confirmed'] };
+const validScores = (x, keys) => plain(x) && keys.every(k => Object.hasOwn(x, k) && Number.isFinite(x[k]) && x[k] >= 0 && x[k] <= 1);
+const numeric = { count: 1000000, elapsedMs: 86400000 };
+const isRef = s => typeof s === 'string' && s.length === 24 && /^[0-9a-f]+$/.test(s);
+// The CLI revalidates the entire untrusted envelope; not even unknown property names reach output.
+export function validRecord(r) {
+  if (!plain(r) || !validPair(r.stage, r.outcome)) return false;
+  const v2 = r.v === 2 && r.policy === POLICY;
+  if (!v2 && !(r.v === 1 && r.policy === 'intent-v1')) return false;
+  const enums = v2 ? V2_ENUMS : ENUMS;
+  if (v2 && Object.hasOwn(r, 'scores') !== Object.hasOwn(r, 'scopeScores')) return false;
+  if (v2 && r.scores && !(r.stage === 'route' && r.outcome === 'classified')) return false;
+  if (r.stage === 'route' && r.outcome === 'filtered') return Object.keys(r).length === 8 && whole(r.samples, 128) && r.samples > 0 && r.path === 'local' && r.action === 'none' && r.reason === 'local_skip';
+  if (!isRef(r.ref)) return false;
+  return Object.keys(r).every(k => {
+    if (['v','policy','stage','outcome','ref'].includes(k)) return true;
+    if (k === 'root') return isRef(r.root);
+    if (Object.hasOwn(enums, k)) return enums[k].includes(r[k]);
+    if (Object.hasOwn(numeric, k)) return whole(r[k], numeric[k]);
+    const keys = k === 'scores' ? SCORE_KEYS : v2 && k === 'scopeScores' ? SCOPE_KEYS : null;
+    return keys !== null && validScores(r[k], keys) && Object.keys(r[k]).length === keys.length;
+  });
+}
+
+export function createIntentAnalysis(ctx) {
+  const key = randomBytes(32); // instance-local, never persisted; no reverse lookup table
+  const ref = id => (typeof id === 'string' && id.length > 0 && id.length <= 512 || whole(id, Number.MAX_SAFE_INTEGER))
+    ? createHmac('sha256', key).update(String(id)).digest('hex').slice(0, 24) : undefined;
+  const emit = r => { try { ctx.logger.info(PREFIX + JSON.stringify(r)); } catch { /* telemetry is non-critical */ } };
+  let filtered = 0, timer;
+  const flush = () => {
+    clearTimeout(timer); timer = undefined;
+    if (filtered) emit({ v: 2, policy: POLICY, stage: 'route', outcome: 'filtered', samples: filtered, path: 'local', action: 'none', reason: 'local_skip' });
+    filtered = 0;
+  };
+  if (ctx?.effect) ctx.effect(() => flush); else ctx?.on?.('dispose', flush);
+  return input => {
+    try {
+      const { stage, outcome } = input;
+      if (!validPair(stage, outcome)) return;
+      if (stage === 'route' && outcome === 'filtered') {
+        if (++filtered === 128) flush();
+        else if (!timer) { timer = setTimeout(flush, 60000); timer.unref(); }
+        return;
+      }
+      const r = { v: 2, policy: POLICY, stage, outcome, ref: ref(input.mid) };
+      if (!r.ref) return;
+      const root = ref(input.rootMid);
+      if (root) r.root = root;
+      for (const [k, vals] of Object.entries(V2_ENUMS)) if (vals.includes(input[k])) r[k] = input[k];
+      if (!r.path && stage === 'route') r.path = ({ 'fast-path': 'fast-path', classified: 'semantic' })[outcome];
+      if (!r.action && ['maintain','lookup'].includes(stage)) r.action = stage;
+      for (const [k, max] of Object.entries(numeric)) if (Number.isFinite(input[k]) && input[k] >= 0 && input[k] <= max) r[k] = Math.round(input[k]);
+      // A single completed JEV response, never a partial vector or a later dialog event.
+      if (stage === 'route' && outcome === 'classified' && validScores(input.scores, SCORE_KEYS) && validScores(input.scopeScores, SCOPE_KEYS)) {
+        r.scores = Object.fromEntries(SCORE_KEYS.map(k => [k, input.scores[k]]));
+        r.scopeScores = Object.fromEntries(SCOPE_KEYS.map(k => [k, input.scopeScores[k]]));
+      }
+      emit(r);
+    } catch { /* do not log the input or exception */ }
+  };
+}

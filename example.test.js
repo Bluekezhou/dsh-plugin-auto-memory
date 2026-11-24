@@ -2,35 +2,81 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { registerMemory } from './index.js';
-import { captureModel } from './engine.js';
 import { recallJev } from './jev.js';
+import { scopeKeys } from './scopes.js';
+import { saveCurrent } from './fixtures/unified-model.js';
 
-test('two sessions: actual HTTP tagger → SQLite → actual JEV wire → admitted memory', async t => {
-  const note = '锁文件由 pnpm 维护。', query = '新同事装环境该选哪套？', calls = [];
-  const server = createServer(async (req,res) => {
-    let raw=''; for await (const part of req) raw+=part;
-    const body=JSON.parse(raw); calls.push({url:req.url,body});
-    const response = req.url.endsWith('/chat/completions') ? { choices:[{message:{content:JSON.stringify([{text:note,tags:['依赖管理']}])}}] } : {answers:Object.fromEntries(Object.keys(body.questions).map(id=>[id,{type:'noul',noul:0.97}]))};
-    res.writeHead(200, {'Content-Type':'application/json'}); res.end(JSON.stringify(response));
+const dimensions=['maintain','forget','lookup','none','scope_session','scope_project','scope_system','scope_unspecified'];
+async function fixture(t,{apiKey='fixture'}={}) {
+  const root=mkdtempSync(join(tmpdir(),'dsh-memory-wire-')), store=join(root,'auto-memory');
+  for(const name of ['first','second'])mkdirSync(join(root,name));
+  t.after(()=>{assert.equal(dirname(root),tmpdir());rmSync(root,{recursive:true,force:true});});
+  const passive=[],calls=[], replies=new Map(), workers=[], notices=[], hooks={}, agents=new Map();
+  const server=createServer(async(req,res)=>{
+    let raw=''; for await(const part of req)raw+=part;
+    const body=JSON.parse(raw); calls.push({method:req.method,path:req.url,...body});
+    const classifier=Object.hasOwn(body.questions,'maintain');
+    const scores=classifier?replies.get(body.state.user_message):{};
+    // A missing entry simulates an unavailable classifier (no retry/fallback).
+    if(!scores){res.writeHead(503);res.end();return;}
+    const answers=Object.fromEntries(Object.keys(body.questions).map(key=>[key,{type:'noul',noul:classifier?(scores[key]??.01):.97}]));
+    res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({answers}));
   });
   server.listen(0,'127.0.0.1'); await once(server,'listening');
-  t.after(()=>{server.closeAllConnections();server.close()});
-  const root=mkdtempSync(join(tmpdir(),'dsh-memory-wire-')), cwd=join(root,'project');mkdirSync(cwd);
-  t.after(()=>{assert.equal(dirname(root),tmpdir());rmSync(root,{recursive:true,force:true})});
-  const url=`http://127.0.0.1:${server.address().port}/v1`;
-  for (const [key,val] of Object.entries({DSH_PROFILE_DIR:root})) {
-    const old=process.env[key]; process.env[key]=val;
-    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old});
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  const options={baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey,model:'fixture-jev'};
+  const ctx={on:(name,fn)=>hooks[name]=fn,get:key=>({agents,profileContext:{dir:root}})[key]};
+  const reader=registerMemory(ctx,text=>{passive.push(text);return [{text,tags:['unexpected']}];},recallJev,stage=>{assert.equal(stage,'JEV');return options;},{
+    worker:async args=>{workers.push(args.text);return saveCurrent(args);},deliver:async(s,id,text)=>notices.push({s,id,text}),
+  });
+  function session(id,dir){const s={id,header:{cwd:join(root,dir)},isOwnSeq:()=>true};agents.set(id,{session:s,model:{current:()=>({provider:'fixture',model:'worker'})}});return s;}
+  let seq=0;
+  async function say(s,text,scores){if(scores)replies.set(text,scores);const before=calls.length;
+    await hooks['session/event'](s,{type:'user/message',seq:++seq,surfaceOp:'append',data:{id:'m'+seq,role:'user',source:{kind:'user'},content:[{type:'text',text}]}});
+    return calls.slice(before);
   }
-  const host=()=>{const e={};registerMemory({on:(name,fn)=>{e[name]=fn}},captureModel,recallJev,stage=>({baseUrl:url,model:stage==='TAG'?'fixture-tag':'jev-1.13-free',apiKey:'fixture'}));return e};
-  const session=()=>({header:{cwd},isOwnSeq:()=>true}), msg=(id,text)=>({id,role:'user',source:{kind:'user'},content:[{type:'text',text}]});
-  await host()['session/event'](session(),{type:'user/message',seq:0,surfaceOp:'append',data:msg('a',note)});
-  const messages=[msg('b',query)];
-  const result=await host()['agent/pre-step']({agent:{session:session()},step:1,messages},async()=>({kind:'enter',messages}));
-  assert.deepEqual(calls.map(c=>c.url),['/v1/chat/completions','/v1/systemone']);
-  assert.equal(result.messages[0].source.form,'recall');assert.ok(result.messages[0].content[0].text.includes(note));
+  const files=()=>readdirSync(store).filter(name=>name.endsWith('.sqlite')).sort();
+  function rows(s,domain){const name=scopeKeys(s)[domain]+'.sqlite';if(!files().includes(name))return [];
+    const db=new DatabaseSync(join(store,name),{readOnly:true});try{return db.prepare('SELECT text FROM notes ORDER BY id').all().map(r=>r.text);}finally{db.close();}}
+  t.after(()=>assert.deepEqual(passive,[],'tagger must never run as a fallback'));
+  return {calls,workers,notices,reader,say,files,rows,a:session('writer','first'),b:session('sibling','first'),c:session('new-project','second')};
+}
+function checkTurn(batch,text){assert.equal(batch.length,1,'one classifier request per new human turn');const [req]=batch;
+  assert.equal(req.method,'POST');assert.equal(req.path,'/v1/systemone');assert.deepEqual(Object.keys(req.questions).sort(),[...dimensions].sort());
+  assert.deepEqual(req.state,{user_message:text});
+}
+test('one HTTP decision for action and destination; SQLite and fresh-session recall honor all three domains',async t=>{
+  const h=await fixture(t);
+  const global='无论是什么项目，开发都需要注意函数名需要规范一点',sessionOnly='所有项目都采用圆点标记，但这条只保存在本次会话。',local='我们的验收代号定为青杉。';
+  for(const [text,dest] of [[global,'system'],[sessionOnly,'session'],[local,'unspecified']]){
+    checkTurn(await h.say(h.a,text,{maintain:.98,['scope_'+dest]:.97}),text);
+  }
+  assert.deepEqual(h.workers,[global,sessionOnly,local]);assert.deepEqual(h.rows(h.a,'system'),[global]);assert.deepEqual(h.rows(h.a,'session'),[sessionOnly]);assert.deepEqual(h.rows(h.a,'project'),[local]);
+  for(const [s,visible] of [[h.a,[global,sessionOnly,local]],[h.b,[global,local]],[h.c,[global]]]){
+    const before=h.calls.length,rows=await h.reader.recall(s,'之前的约定是什么？');
+    assert.deepEqual(rows.map(r=>r.text).sort(),[...visible].sort());
+    const [req]=h.calls.slice(before);assert.equal(req.path,'/v1/systemone');assert.equal(Object.keys(req.questions).length,visible.length);
+    for(const text of [global,sessionOnly,local])assert.equal(JSON.stringify(req.questions).includes(text),visible.includes(text));
+  }
+});
+test('classifier service unavailable leaves no SQLite file and never hands off to extraction',async t=>{
+  const h=await fixture(t),text='记住所有项目的发布规矩：保留审查记录。';
+  checkTurn(await h.say(h.a,text),text);assert.deepEqual(h.files(),[]);assert.deepEqual(h.workers,[]);
+});
+test('missing JEV configuration never sends a request or creates a database',async t=>{
+  const h=await fixture(t,{apiKey:''});await h.say(h.a,'记住：发布前要签名。');
+  assert.deepEqual(h.calls,[]);assert.deepEqual(h.files(),[]);assert.deepEqual(h.workers,[]);
+});
+test('ambiguous destination waits for same-session clarification without writing the default DB',async t=>{
+  const h=await fixture(t),text='记住发布时需要双人确认，范围还没有定。';
+  checkTurn(await h.say(h.a,text,{maintain:.99,scope_project:.85,scope_system:.84}),text);
+  assert.deepEqual(h.files(),[]);assert.deepEqual(h.workers,[]);assert.match(h.notices.at(-1).text,/会话/);assert.match(h.notices.at(-1).text,/项目/);
+  const reply='本次会话';await h.say(h.b,reply,{none:.98,scope_session:.97});assert.deepEqual(h.files(),[]);assert.deepEqual(h.workers,[]);
+  assert.deepEqual(await h.say(h.a,reply),[],'an answer to the live scope prompt is not a new classification');
+  assert.deepEqual(h.rows(h.a,'session'),[text]);assert.deepEqual(h.rows(h.a,'project'),[]);assert.deepEqual(h.rows(h.a,'system'),[]);
 });

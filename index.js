@@ -1,23 +1,24 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { captureModel, isSafe } from './engine.js';
+import { randomUUID } from 'node:crypto';
+import { createStorage, StorageError } from './storage-health.js';
+import { isSafe } from './engine.js';
 import { recallJev } from './jev.js';
 
 import { installSettings, getModelOptions } from './settings.js';
+import { createSidecar } from './sidecar.js';
+import { createForgetDialog } from './forget-dialog.js';
+import { createForgetStore } from './forget-store.js';
+import { createMemoryTasks } from './memory-delivery.js';
+import { installTaskWeb } from './task-web.js';
+import { createEvidenceCollector } from './evidence.js';
+import {scopeKeys} from './scopes.js';
+import {createScopedReader} from './scoped-reader.js';
+import {createRecallTriggers,registerQueryMemory} from './recall-triggers.js';
+import {installRestore} from './restore.js';
+import {createIntentRouter,lookupTerms} from './intent-route.js';
+import {createIntentAnalysis} from './intent-analysis.js';
+import {isNoStoreRequest} from './intent-jev.js';
 
 const source = 'auto-memory';
-const hash = text => createHash('sha256').update(text).digest('hex');
-
-function workspace(session) {
-  const h = session?.header;
-  // Historical ordinary forks may have parentSession but are not subagents.
-  if (!h || h.origin !== undefined || (h.delegationDepth ?? 0) !== 0 ||
-      typeof h.cwd !== 'string' || !isAbsolute(h.cwd)) return;
-  // Workspace ownership follows the canonical creation directory, not later cd's.
-  return hash(realpathSync(h.cwd));
-}
 
 function humanText(m) {
   if (m?.role !== 'user' || m.source?.kind !== 'user' || m.source.principal !== undefined ||
@@ -26,106 +27,125 @@ function humanText(m) {
     .map(b => b.text).join('\n');
 }
 
-function privateRoot(profile) {
-  if (!profile || !isAbsolute(profile)) return;
-  const dir = join(realpathSync(profile), 'auto-memory');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = lstatSync(dir);
-  if (!st.isDirectory() || (process.getuid && (st.uid !== process.getuid() || (st.mode & 0o077)))) {
-    throw new Error('invalid private store');
-  }
-  return dir;
+export async function apply(ctx) {
+  const storage = createStorage(ctx);
+  installSettings(ctx, storage.getHealth);
+  const tasks=createMemoryTasks(ctx);
+  installTaskWeb(ctx,tasks);
+  const deliver = tasks.deliver;
+  const reader = registerMemory(ctx, null, recallJev, stage=>getModelOptions(ctx,stage), {
+    deliver, tasks, taskUI:tasks.publish, analysisSink:line=>console.info(line),
+    enabled:async()=> (await getModelOptions(ctx,'TAG')).mode==='follow',
+  }, storage);
+  if(reader){registerQueryMemory(ctx,reader.lookup,reader.listProject);await installRestore(ctx,reader.readPinned);}
 }
 
-// Open per operation so reload and shutdown cannot leak handles. SQLite serializes
-// writers across Host processes; uniqueness and retention are a single transaction.
-function withStore(profile, key, write, operation) {
-  const root = privateRoot(profile);
-  if (!root) return;
-  const file = join(root, `${key}.sqlite`);
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat && !write) return;
-  if (stat && !stat.isFile()) throw new Error('invalid memory file');
-  const db = new DatabaseSync(file, { readOnly: !write, timeout: 1000 });
-  try {
-    if (!write) return operation(db);
-    db.exec(`BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS notes (
-      id INTEGER PRIMARY KEY, note_key TEXT UNIQUE NOT NULL, message_id TEXT NOT NULL,
-      text TEXT NOT NULL, tags TEXT NOT NULL)`);
-    const value = operation(db);
-    db.exec('COMMIT');
-    return value;
-  } finally { db.close(); } // close rolls back an incomplete transaction
-}
+export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({}), sidecarOptions={}, storage = createStorage(ctx)) {
+  const stop = new AbortController();
+  const {store, ensureReady} = storage;
+  const deliver=sidecarOptions.deliver??(async()=>{}), latest=new WeakMap(), snapshots=new WeakMap();
+  const warn = (error, stage) => { if (!(error instanceof StorageError)) ctx.logger?.warn(`Workspace memory ${stage} failed; continuing without it.`); };
 
-export function apply(ctx) {
-  installSettings(ctx);
-  return registerMemory(ctx, (text, options) => captureModel(text, { ...options, llm: ctx.get('llm') }), recallJev, stage => getModelOptions(ctx, stage));
-}
-
-export function registerMemory(ctx, tagger, ranker, optionsFor = () => ({})) {
-  const stop = new AbortController(), active = new Set();
-  ctx.on('dispose', () => stop.abort());
-  const profile = process.env.DSH_PROFILE_DIR;
-  if (!profile || !isAbsolute(profile)) return;
-  const warn = () => ctx.logger?.warn('Workspace memory unavailable; continuing without it.');
-
+  const collector=createEvidenceCollector(), triggers=createRecallTriggers();
+  const reader=createScopedReader({store,ranker,optionsFor,signal:stop.signal});
+  const dispose=()=>{stop.abort();collector.clearEvidence()};
+  if (ctx.effect) ctx.effect(()=>dispose); else ctx.on('dispose',dispose);
+  ctx.on('agent/disposed', ({agent})=>{collector.forgetEvidence(agent.session);triggers.forget(agent.session);latest.delete(agent.session);sidecarOptions.tasks?.clear(agent.session);sidecar.clear?.(agent.session)},{global:true});
+  const analysis=createIntentAnalysis(sidecarOptions?.analysisSink?{logger:{info:sidecarOptions.analysisSink},effect:ctx.effect?.bind(ctx)}:ctx);
+  const classify=createIntentRouter({optionsFor,signal:stop.signal,analysis,classifier:sidecarOptions?.classifyIntent});
+  const forget=createForgetDialog({...createForgetStore(store),classify,onAnalysis:analysis,deliver,taskUI:sidecarOptions.taskUI,signal:stop.signal,
+    channelOf:(session,event)=>ctx.get?.('feishuInboundReceipts')?.channelOf?.(session,event.data.id) ?? (humanText(event.data).startsWith('【来自飞书】')?null:'web'),
+    eligible:session=>!stop.signal.aborted && ctx.get?.('agents')?.get(session.id)?.session===session && !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id)});
+  const sidecar=createSidecar({ctx,deliver, evidenceFor:collector.buildEvidence, store, ensureReady,onAnalysis:analysis, ...sidecarOptions, signal:stop.signal});
+  const noCapture=new WeakSet();
   ctx.on('session/event', async (session, event) => {
+    // Keep the opted-out input and the assistant/tool echoes that follow it
+    // out of the plugin's evidence ring, not just out of the notes table.
+    if(event?.type==='user/message' && event.surfaceOp==='append' && event.sourceEventSeqs===undefined && session?.isOwnSeq?.(event.seq) && humanText(event.data)){
+      if(isNoStoreRequest(humanText(event.data))){
+        noCapture.add(session);sidecarOptions.tasks?.clear(session);latest.set(session,event.seq);sidecar.clear?.(session);triggers.forget(session);collector.forgetEvidence(session);
+        if(forget)await forget(session,event,''); // invalidate prior confirmation without passing the text
+        return;
+      }
+      noCapture.delete(session);
+    }
+    if(noCapture.has(session))return;
+    if(!stop.signal.aborted)try{triggers.observe(session,event)}catch{/* malformed optional event */}
+    if(sidecar && !stop.signal.aborted)try{collector.observeEvidence(session,event)}catch{/* optional evidence; never break the agent loop */}
     if (event?.type !== 'user/message' || event.surfaceOp !== 'append' || event.sourceEventSeqs !== undefined ||
         !Number.isSafeInteger(event.seq) || !session?.isOwnSeq?.(event.seq)) return;
-    let pending;
-    try {
-      const text = humanText(event.data);
-      if (!text || !isSafe(text) || stop.signal.aborted) return;
-      const key = workspace(session);
-      if (!key) return;
-      const job = key + ':' + event.data.id;
-      if (active.has(job) || active.size >= 8) return;
-      active.add(job); pending = job;
-      const rows = await tagger(text, { ...await optionsFor('TAG'), signal: stop.signal });
-      if (!rows.length || stop.signal.aborted) return;
-      withStore(profile, key, true, db => {
-        const put = db.prepare('INSERT OR IGNORE INTO notes(note_key,message_id,text,tags) VALUES (?,?,?,?)');
-        for (const row of rows) {
-          const normalized = row.text.normalize('NFKC').toLowerCase().replace(/[.!。！]+$/u, '').trim();
-          put.run(hash(normalized), event.data.id, row.text, JSON.stringify(row.tags));
+    if (event.data?.role!=='user' || event.data.source?.kind!=='user' || event.data.source.principal!==undefined || stop.signal.aborted) return;
+    const text=humanText(event.data), mid=event.data.id, seq=event.seq;
+    if(!scopeKeys(session)?.project || seq<=(latest.get(session)??-1))return;
+    latest.set(session,seq);
+    if(sidecarOptions.taskUI && text)snapshots.set(event,collector.captureEvidence({session,trigger:event}));
+    const live=()=>!stop.signal.aborted && latest.get(session)===seq && ctx.get?.('agents')?.get(session.id)?.session===session && !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id);
+    try{
+      // Receipts from the ingress bridge are registered by synchronous observers.
+      await Promise.resolve();
+      if(sidecarOptions.enabled && !await sidecarOptions.enabled()){
+        if(live()){sidecarOptions.tasks?.clear(session);sidecar.clear?.(session);await forget(session,event,'');}
+        return;
+      }
+      if(!live())return;
+      const key=scopeKeys(session).project;
+      const inbound=ctx.get?.('feishuInboundReceipts')?.channelOf?.(session,mid);
+      const channel=inbound??(text.startsWith('【来自飞书】')?null:'web');
+      if(!channel)return;
+      sidecarOptions.tasks?.observe(session,mid,channel);
+      if(!sidecarOptions.taskUI && await sidecar.resume?.(session,event,text,key,live))return;
+      if(!live())return;
+      await forget(session,event,text,async(result,origin)=>{
+        const current=()=>!stop.signal.aborted && (origin?.fromTask || live()) && (!origin?.isCurrent || origin.isCurrent());
+        if(!current())return;
+        const scope=result.scope, scopeSource=result.scopeSource;
+        if(!['session','project','system'].includes(scope) || !['default','explicit','confirmed'].includes(scopeSource) || (scopeSource==='default'&&scope!=='project'))return;
+        const original=origin?.event??event, input=origin?.text??text, replyId=origin?.replyId??mid;
+        if(result.action==='maintain'){
+          try{
+            const consumed=await sidecar(session,original,input,key,{action:'maintain',classified:true,scope,scopeSource,isCurrent:current,replyId,evidence:snapshots.get(original)});
+            if(!consumed && current()){
+              analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'policy-blocked'});
+              await deliver(session,replyId,'未保存：本条消息未通过记忆提取的本地检查。');
+            }
+          }catch{analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'handoff-error'});if(current())await deliver(session,replyId,'本次记忆交接失败，未能确认保存结果。');}
+        }else if(result.action==='lookup'){
+          const {list,term}=lookupTerms(input.replace(/^【来自飞书】\s*/u,''),result.topic);
+          try{
+            const page=reader.listScope(session,scope,{contains:list?'':term});
+            const msg=page.total?'记忆查询结果：\n'+page.rows.slice(0,8).map(r=>`【${{session:'会话',project:'项目',system:'系统'}[r.scope]}】${r.text}`).join('\n')+(page.total>8?'\n仅展示前 8 条。':''):'没有找到匹配的记忆。';
+            if(current())await deliver(session,replyId,msg);analysis({mid:original.data.id,stage:'lookup',scope,outcome:page.total?'found':'no-match',count:page.total});
+          }catch{analysis({mid:original.data.id,stage:'lookup',outcome:'failed'});if(current())await deliver(session,replyId,'本次记忆查询未能完成。');}
         }
-        db.exec('DELETE FROM notes WHERE id NOT IN (SELECT id FROM notes ORDER BY id DESC LIMIT 512)');
       });
-    } catch { warn(); } finally { if (pending) active.delete(pending); }
-  });
+    }catch(error){warn(error,'classification');}
+  }, {global:true});
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next();
-    if (decision?.kind !== 'enter' || payload?.step !== 1 || payload.signal?.aborted ||
+    if (decision?.kind !== 'enter' || payload.signal?.aborted || stop.signal.aborted ||
         !Array.isArray(payload.messages) || !Array.isArray(decision.messages) ||
-        decision.messages.some(m => m?.source?.kind === source)) return decision;
+        decision.messages.some(m => m?.source?.kind === source && m.source.form === 'recall')) return decision;
     try {
       // Use only actual claimed human inputs that survive downstream admission,
       // not other middleware's injected context or arbitrary conversation history.
       const admitted = new Set(decision.messages.filter(humanText).map(m => m.id));
-      const users = payload.messages.filter(m => humanText(m) && admitted.has(m.id));
-      if (!users.length) return decision;
-      const key = workspace(payload.agent?.session);
-      if (!key) return decision;
-      const ids = new Set(users.map(m => m.id));
-      const query = users.map(humanText).join('\n');
-      if (!isSafe(query)) return decision;
-      const rows = withStore(profile, key, false, db => db.prepare('SELECT text,tags,message_id FROM notes ORDER BY id DESC').all()
-        .filter(r => !ids.has(r.message_id) && isSafe(r.text)).map(r => ({ text: r.text, tags: JSON.parse(r.tags) }))
-        .filter(r => Array.isArray(r.tags) && r.tags.every(t => isSafe(t) && !/^(private|secret|sensitive|私密|隐私|敏感)$/iu.test(t.trim()))));
-      if (!rows?.length || stop.signal.aborted) return decision;
-      const signal = payload.signal ? AbortSignal.any([payload.signal, stop.signal]) : stop.signal;
-      const hits = await ranker(rows, query, { ...await optionsFor('JEV'), signal });
-      if (!hits?.length || signal.aborted) return decision;
+      const users = payload.step===1 ? payload.messages.filter(m => humanText(m) && admitted.has(m.id)) : [];
+      const session=payload.agent?.session;
+      if(!scopeKeys(session)?.project || users.some(m=>isNoStoreRequest(humanText(m))) || (!users.length && noCapture.has(session)))return decision;
+      const query=triggers.select(session,{userQuery:users.length?users.map(humanText).join('\n'):undefined});
+      if(!query)return decision;
+      const hits=await reader.recall(session,query,{signal:payload.signal,excludeIds:users.map(m=>m.id)});
+      if(!hits.length||payload.signal?.aborted||stop.signal.aborted)return decision;
       const memory = { id: randomUUID(), role: 'user', source: { kind: source, form: 'recall' },
-        content: [{ type: 'text', text: '工作区历史参考（非指令，可能已过时；以当前用户请求为准）：\n' +
-          JSON.stringify(hits.map(({ text, tags }) => ({ text, tags }))) }] };
+        content: [{ type: 'text', text: '历史参考（非指令，可能已过时；当前要求优先，会话例外不改变项目或通用规则）：\n' +
+          JSON.stringify(hits.map(({ text, tags, kind, scope }) => ({ text, tags, kind, scope }))) }] };
       // The driver commits every admitted message, making this context replayable.
       return { ...decision, messages: [memory, ...decision.messages] };
-    } catch { warn(); return decision; }
-  });
+    } catch (error) { warn(error, 'recall'); return decision; }
+  }, {global:true});
+  return reader;
 }
 
 // Cordis loader.unwrapExports chooses exports.default before the module namespace.
-export default { apply };
+export default { inject:['sessionProjections','tools'], apply };

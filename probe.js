@@ -1,4 +1,3 @@
-import { captureModel } from './engine.js';
 import { recallJev } from './jev.js';
 
 // These fixtures are the entire probe corpus. Never involve the memory DB or session history.
@@ -14,7 +13,7 @@ function failure(error) {
 }
 
 // One in-flight probe across both stages per settings route, including the credential read.
-export function createProbe(readSaved, getLlm) {
+export function createProbe(readSaved) {
   let busy = false;
   return async stage => {
     const start = performance.now();
@@ -24,15 +23,9 @@ export function createProbe(readSaved, getLlm) {
     try {
       let config;
       try { config = await readSaved(stage); } catch { return result('SETTINGS_UNAVAILABLE'); }
-      if (!config?.model || !(config.provider || config.baseUrl) || (stage === 'JEV' && !config.apiKey)) return result('NOT_CONFIGURED');
-      if (stage === 'TAG') {
-        const llm = config.provider ? getLlm() : undefined;
-        if (config.provider && !llm) return result('UPSTREAM_ERROR');
-        const signal = AbortSignal.timeout(15000);
-        const hits = await captureModel(preference, { ...config, llm, signal });
-        // captureModel fails closed: an empty result cannot distinguish rejection from invalid output.
-        return result(signal.aborted ? 'TIMEOUT' : hits.length ? 'OK' : 'UPSTREAM_ERROR');
-      }
+      // This owner settings endpoint has no triggering session. Never send a TAG probe elsewhere.
+      if (stage === 'TAG') return result(config?.mode === 'follow' ? 'SESSION_REQUIRED' : 'NOT_CONFIGURED');
+      if (!config?.model || !config.baseUrl || !config.apiKey) return result('NOT_CONFIGURED');
       const hits = await recallJev([{ text: preference, tags: ['indentation'] }], query, config);
       return result(hits.length ? 'OK' : 'NO_MATCH');
     } catch (error) { return result(failure(error)); }

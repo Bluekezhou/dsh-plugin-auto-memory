@@ -7,16 +7,19 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import plugin, { apply, registerMemory } from './index.js';
 
+import { adapterHost } from './fixtures/unified-model.js';
+import { randomUUID } from 'node:crypto';
+
 const note = '这个项目默认用 pnpm 安装依赖。';
 const question = '这个项目安装依赖应该用哪个包管理器？';
 const message = (id, text, kind = 'user') => ({ id, role: 'user', source: { kind }, content: [{ type: 'text', text }] });
-const session = (cwd, extra) => ({ header: { cwd, ...extra }, isOwnSeq: n => n >= 0 });
+const session = (cwd, extra) => ({ id: randomUUID(), header: { cwd, ...extra }, isOwnSeq: n => n >= 0 });
 function host() {
-  const events = new Map();
+  const {events,attach} = adapterHost(registerMemory);
+  let seq=0;
   assert.equal(plugin.apply, apply);
-  registerMemory({ on: (name, fn) => events.set(name, fn) }, async text => [{text,tags:['fixture']}], async rows => rows);
   return {
-    record(s, msg, patch) { return events.get('session/event')(s, { type: 'user/message', data: msg, seq: 0, surfaceOp: 'append', ...patch }); },
+    record(s, msg, patch) { attach(s); return events.get('session/event')(s, { type: 'user/message', data: msg, seq: ++seq, surfaceOp: 'append', ...patch }); },
     step(s, claimed, decision = { kind: 'enter', startsRequestSeries: true, messages: claimed }, extra) {
       return events.get('agent/pre-step')({ agent: { session: s }, turn: 1, step: 1, messages: claimed, ...extra }, () => Promise.resolve(decision));
     },
@@ -65,8 +68,10 @@ test('reject non-human, remote, inherited, replaced, malformed and subagent data
   for (const m of [null, {}, { ...raw, id: '' }, { ...raw, content: note }]) await h.record(a, m);
   for (const p of [{ seq: -1 }, { type: 'tool/result' }, { sourceEventSeqs: [0] }, { surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 } }]) await h.record(a, raw, p);
   for (const s of [session(a.header.cwd, { origin: 'subagent' }), session(a.header.cwd, { delegationDepth: 1 }), session('relative'), session(null)]) await h.record(s, raw);
-  assert(!readdirSync(root).includes('auto-memory'));
+  // Startup probes the private directory, but rejected inputs create no real scope DB.
+  assert.deepEqual(readdirSync(join(root, 'auto-memory')), []);
   await h.record(a, raw);
+  assert.equal(recalled(await h.step(a,[ask])).length,1,'valid turn following rejected events is still admitted');
   for (const m of [null, { ...ask, source: { kind: 'user', principal: 'peer' } }, message('q', question, 'retry')]) {
     const decision = { kind: 'enter', messages: [m] };
     assert.equal(await h.step(a, [m], decision), decision);
@@ -81,9 +86,10 @@ test('concurrent Host processes writing distinct facts preserve both', async t =
   const workers = ['I prefer concise markdown.', 'I prefer English.'];
   await Promise.all(workers.map((text, i) => promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
     import {registerMemory} from ${JSON.stringify(url)};
-    const events = {}; registerMemory({ on: (n,f) => events[n] = f, logger: { warn: () => process.exitCode = 1 } }, async text => [{text,tags:['fixture']}], async rows => rows);
-    const s = {header: {cwd: process.argv[1]}, isOwnSeq: () => true};
-    for (let i=0;i<8;i++) await events['session/event'](s, {type:'user/message',seq:i,surfaceOp:'append',data:{id:process.argv[2],role:'user',source:{kind:'user'},content:[{type:'text',text:process.argv[3]}]}});
+    import {adapterHost} from ${JSON.stringify(new URL('./fixtures/unified-model.js',import.meta.url).href)};
+    const {events,attach} = adapterHost(registerMemory);
+    const s = {id:'child-'+process.argv[2], header: {cwd: process.argv[1]}, isOwnSeq: () => true};
+    attach(s); for (let i=0;i<8;i++) await events.get('session/event')(s, {type:'user/message',seq:i,surfaceOp:'append',data:{id:process.argv[2],role:'user',source:{kind:'user'},content:[{type:'text',text:process.argv[3]}]}});
   `, a.header.cwd, String(i), text])));
   const result = await host().step(a, [message('query', 'What markdown style and language?')]);
   const cited = recalled(result)[0].content[0].text;

@@ -19,7 +19,8 @@ function endpoint(base) {
 }
 
 function question(row) {
-  const label = row.tags?.length ? `user rule · tags: ${row.tags.join(', ')}` : 'user rule';
+  const origin = row.kind === '模型总结' ? 'model summary, not a user instruction' : 'user rule';
+  const label = row.tags?.length ? `${origin} · tags: ${row.tags.join(', ')}` : origin;
   return { type: 'noul', instructions: `Project memory entry [${label}] from workspace memory: 「${Array.from(row.text).slice(0, 400).join('')}」. ` +
     'Would reminding the assistant of this entry right now help it handle user_message correctly or avoid a known mistake (previous_user_message is context only)?', criteria: CRITERIA };
 }
@@ -50,6 +51,20 @@ async function classify(url, apiKey, body, signal) {
   });
 }
 
+/** Create one deadline for a logical operation (including all recall batches). */
+export function jevTransport({ baseUrl = BASE, apiKey, model = MODEL, signal } = {}) {
+  signal?.throwIfAborted();
+  if (typeof apiKey !== 'string' || !apiKey.trim()) throw new Error('Missing JEV API key');
+  if (typeof model !== 'string' || !model.trim()) throw new Error('Missing JEV model');
+  const url = endpoint(baseUrl), timeout = AbortSignal.timeout(2000);
+  const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  return async (state, questions) => {
+    const results = await classify(url, apiKey.trim(), { model, state, questions }, bounded);
+    bounded.throwIfAborted();
+    return results;
+  };
+}
+
 /** Classify caller-approved outbound data only. All-or-nothing: never substitute lexical hits. */
 export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = MODEL, signal } = {}) {
   signal?.throwIfAborted();
@@ -61,17 +76,13 @@ export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = M
     (r.tags == null || (Array.isArray(r.tags) && r.tags.length <= 16 && r.tags.every(t =>
       typeof t === 'string' && t.length <= 64 && !/^(?:private|secret|sensitive|隐私|私密|敏感)$/iu.test(t.trim())))));
   if (!candidates.length) return [];
-  if (typeof apiKey !== 'string' || !apiKey.trim()) throw new Error('Missing JEV API key');
-  if (typeof model !== 'string' || !model.trim()) throw new Error('Missing JEV model');
-  const url = endpoint(baseUrl);
-  const timeout = AbortSignal.timeout(2000);
-  const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const score = jevTransport({ baseUrl, apiKey, model, signal });
   const state = { user_message: userMessage, session: 'main', today: new Date().toISOString().slice(0, 10) };
   const overhead = tokens(JSON.stringify(state));
   const scored = [];
   let questions = {}, cost = overhead;
   async function flush() {
-    scored.push(...await classify(url, apiKey.trim(), { model, state, questions }, bounded));
+    scored.push(...await score(state, questions));
     questions = {}; cost = overhead;
   }
   for (const [i, row] of candidates.entries()) {
@@ -81,7 +92,7 @@ export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = M
     cost += size;
   }
   await flush();
-  bounded.throwIfAborted();
+  signal?.throwIfAborted();
   const hits = [];
   let bytes = 0;
   for (const { id, p } of scored.sort((a, b) => b.p - a.p)) {

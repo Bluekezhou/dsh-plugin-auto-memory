@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { installSettings, getModelOptions } from './settings.js';
+import { installSettings, getModelOptions, getTagRoute } from './settings.js';
 
 // Exercise the registered Node HTTP handler, with the inspected admission and credential
 // service contracts. No dependency on a live profile, real account, or actual secret.
-async function fixture(t, records = new Map(), llm) {
+async function fixture(t, records = new Map(), getHealth) {
   let route, admissions = 0, reads = 0, writes = 0;
   const credentials = {
     async readRecord(key) { reads++; return structuredClone(records.get(key)); },
     async modifyRecord(key, mutate) { writes++; const next = await mutate(records.get(key)); records.set(key, next); return next; },
   };
-  const sessionController = { async modelCatalog() { return { groups: [
-    { id: 'p', name: 'Provider', models: [{ id: 'm', name: 'Model', description: marker }], extra: marker },
-    { id: 'q', name: 'Other', models: [{ id: 'n', name: 'Other Model' }] },
-  ], failures: [{ message: marker }] }; } };
-  const scope = { sessionController, credentials, llm, effect(start) { t.after(start()); }, webServer: { register(r) { route = r; return () => { route = undefined; }; } }, connection: { admit(req) {
+  const scope = { credentials, effect(start) { t.after(start()); }, webServer: { register(r) { route = r; return () => { route = undefined; }; } }, connection: { admit(req) {
     admissions++;
     if (req.headers.cookie === 'fixture=owner') return { peer: { principal: { kind: 'owner' } } };
     if (req.headers.cookie === 'fixture=guest') return { peer: { principal: { kind: 'guest' } } };
@@ -24,7 +20,7 @@ async function fixture(t, records = new Map(), llm) {
   } } };
   const ctx = { inject(names, cb) { assert.deepEqual(names, ['webServer', 'connection', 'credentials']); cb(scope); },
     get(name) { return scope[name]; } };
-  installSettings(ctx);
+  installSettings(ctx, getHealth);
   assert.equal(route.kind, 'exact'); assert.equal(route.path, '/api/auto-memory/settings');
   const server = createServer(route.handler);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -41,10 +37,32 @@ async function fixture(t, records = new Map(), llm) {
 const jev = { stage: 'JEV', baseUrl: 'https://tag.example/v1', model: 'tagger' };
 const marker = 'fixture-key-not-for-client';
 
+test('only owner snapshots expose recognized storage health and never Host diagnostics', async t => {
+  let health, calls = 0;
+  const f = await fixture(t, undefined, () => { calls++; if (health instanceof Error) throw health; return health; });
+  assert.equal((await f.request('GET', undefined, { cookie: null })).status, 401);
+  assert.equal((await f.request('GET', undefined, { cookie: 'fixture=guest' })).status, 403);
+  assert.equal((await f.request('POST', jev, { origin: null })).status, 403);
+  await expectProbe(await f.request('POST', probeInput('TAG')), 'TAG', 'SESSION_REQUIRED');
+  assert.equal(calls, 0);
+  for (const code of ['ready', 'profile_unavailable', 'unsafe_store', 'storage_permission', 'storage_unavailable']) {
+    const ready = code === 'ready'; health = { ready, code, path: `/private/${marker}`, apiKey: marker };
+    for (const response of [await f.request(), await f.request('POST', jev)]) {
+      const data = await response.json(); assert.deepEqual(data.storage, { ready, code });
+      assert.ok(!JSON.stringify(data).includes(marker));
+    }
+  }
+  for (health of [undefined, {}, { ready: false, code: marker }, { ready: true, code: 'unsafe_store' },
+    { ready: false, code: 'ready' }, new Error(marker)]) {
+    const response = await f.request(); assert.equal(response.status, 200);
+    const data = await response.json(); assert.ok(!('storage' in data)); assert.ok(!JSON.stringify(data).includes(marker));
+  }
+});
+
 test('credential binding survives reactivation; read and write responses never contain keys', async t => {
   const f = await fixture(t);
   const initial = await (await f.request()).json();
-  assert.deepEqual(initial.TAG, { provider: '', model: '' });
+  assert.deepEqual(initial.TAG, { mode: 'follow' });
   assert.equal(initial.JEV.model, 'jev-1.13-free');
   for (const payload of [{ ...jev, apiKey: marker }, { ...jev, model: 'new', apiKey: '' }]) {
     const r = await f.request('POST', payload); assert.equal(r.status, 200);
@@ -65,32 +83,49 @@ test('credential binding survives reactivation; read and write responses never c
   assert.deepEqual((await off.json()).JEV, { baseUrl: '', model: '', hasApiKey: false });
 });
 
-test('TAG validates exact current session routes and replaces a legacy key without copying it', async t => {
-  const key = 'dsh-plugin-auto-memory/model-settings';
-  const legacy = { baseUrl: 'https://old.example', model: 'legacy', apiKey: marker };
-  const f = await fixture(t, new Map([[key, { kind: 'grant', payload: { version: 1, TAG: legacy } }]]));
-  assert.deepEqual(await getModelOptions(f.ctx, 'TAG'), legacy);
-  const snapshot = await (await f.request()).json();
-  assert.deepEqual(snapshot.TAG, { baseUrl: legacy.baseUrl, model: legacy.model, hasApiKey: true });
-  assert.deepEqual(snapshot.providers[0], { id: 'p', name: 'Provider', models: [{ id: 'm', name: 'Model' }] });
-  assert.ok(!JSON.stringify(snapshot).includes(marker));
-  const route = { stage: 'TAG', provider: 'p', model: 'm' };
-  for (const invalid of [{ model: 'n' }, { provider: 'q' }, { provider: '' }, { model: '' }, { apiKey: marker }, { baseUrl: legacy.baseUrl }]) {
-    assert.equal((await f.request('POST', { ...route, ...invalid })).status, 400);
+test('only a passive on/off preference can be saved, and no model catalog is needed', async t => {
+  const f = await fixture(t);
+  const tag = { stage: 'TAG' };
+  for (const fields of [{ provider: 'p', model: 'm' }, { provider: '', model: '' },
+    { mode: 'off', apiKey: marker }, { mode: 'follow', baseUrl: jev.baseUrl },
+    { mode: 'follow', model: 'm' }, { mode: 'custom' }, {}]) {
+    assert.equal((await f.request('POST', { ...tag, ...fields })).status, 400);
   }
   assert.equal(f.counts().writes, 0);
-  const response = await f.request('POST', route);
-  assert.equal(response.status, 200); assert.deepEqual((await response.json()).TAG, { provider: 'p', model: 'm' });
-  assert.deepEqual(await getModelOptions(f.ctx, 'TAG'), { provider: 'p', model: 'm' });
-  assert.deepEqual(f.records.get(key).payload.TAG, { provider: 'p', model: 'm' });
-  f.ctx.get('sessionController').modelCatalog = async () => ({ groups: [] });
-  assert.equal((await f.request('POST', route)).status, 400);
-  f.ctx.get('sessionController').modelCatalog = async () => { throw new Error(marker); };
-  assert.equal((await f.request('POST', route)).status, 503);
-  assert.equal((await f.request('POST', jev)).status, 200);
-  const disabled = { provider: '', model: '' };
-  assert.equal((await f.request('POST', { stage: 'TAG', ...disabled })).status, 200);
-  assert.deepEqual(await getModelOptions(f.ctx, 'TAG'), disabled);
+  for (const mode of ['off', 'follow']) {
+    const response = await f.request('POST', { ...tag, mode });
+    assert.equal(response.status, 200); assert.deepEqual((await response.json()).TAG, { mode });
+  }
+});
+
+test('old custom TAG routes follow the trigger immediately; both historical opt-outs stay off', async t => {
+  const key = 'dsh-plugin-auto-memory/model-settings', current = { provider: 'session', model: 'chat' };
+  const nativeOff = { provider: '', model: '' }, manualOff = { baseUrl: '', model: '', apiKey: '' };
+  const records = new Map(); const f = await fixture(t, records);
+  const savedJev = { baseUrl: jev.baseUrl, model: jev.model, apiKey: marker };
+  for (const [tag, mode] of [[nativeOff, 'off'], [manualOff, 'off'], [{ mode: 'off' }, 'off'],
+    [{ provider: 'p', model: 'old' }, 'follow'], [{ baseUrl: 'http://127.0.0.1:1', model: 'old', apiKey: marker }, 'follow']]) {
+    records.set(key, { kind: 'grant', payload: { version: 1, TAG: tag, JEV: savedJev } });
+    const snapshot = await (await f.request()).json();
+    assert.deepEqual(snapshot.TAG, { mode }); assert.ok(!('providers' in snapshot)); assert.ok(!JSON.stringify(snapshot).includes(marker));
+    assert.deepEqual(await getTagRoute(f.ctx, { ...current, baseUrl: jev.baseUrl, apiKey: marker }), mode === 'off' ? nativeOff : current);
+    for (const incomplete of [undefined, {}, { provider: 'session' }, { model: 'chat' }]) assert.deepEqual(await getTagRoute(f.ctx, incomplete), nativeOff);
+    await expectProbe(await f.request('POST', probeInput('TAG')), 'TAG', mode === 'off' ? 'NOT_CONFIGURED' : 'SESSION_REQUIRED');
+    assert.equal((await f.request('POST', jev)).status, 200);
+    assert.deepEqual(records.get(key).payload, { version: 1, JEV: savedJev, ...(mode === 'off' && { TAG: { mode } }) });
+    assert.deepEqual(await getModelOptions(f.ctx, 'TAG'), { mode });
+  }
+  await f.request('POST', { stage: 'TAG', mode: 'off' });
+  assert.deepEqual(await getModelOptions(f.ctx, 'JEV'), savedJev);
+});
+
+test('unreadable or malformed settings never authorize following the session', async () => {
+  const session = { provider: 'p', model: 'm' };
+  await assert.rejects(getTagRoute({ get() {} }, session));
+  for (const value of [{ kind: 'bad' }, { kind: 'grant', payload: { version: 2 } },
+    { kind: 'grant', payload: { version: 1, TAG: null } }]) {
+    await assert.rejects(getTagRoute({ get: () => ({ readRecord: async () => value }) }, session));
+  }
 });
 
 test('DSH admission, owner and CSRF gates run before any credential operation', async t => {
@@ -142,31 +177,22 @@ test('probe requires owner, CSRF and an exact payload before credential reads', 
     assert.equal((await f.request('POST', invalid)).status, 400);
   }
   assert.equal(f.counts().reads, 0);
-  for (const stage of ['TAG', 'JEV']) await expectProbe(await f.request('POST', probeInput(stage)), stage, 'NOT_CONFIGURED');
+  await expectProbe(await f.request('POST', probeInput('TAG')), 'TAG', 'SESSION_REQUIRED');
+  await expectProbe(await f.request('POST', probeInput('JEV')), 'JEV', 'NOT_CONFIGURED');
   f.credentials.readRecord = async () => { throw new Error(marker); };
   await expectProbe(await f.request('POST', input), 'JEV', 'SETTINGS_UNAVAILABLE');
   assert.equal(f.counts().writes, 0);
 });
 
-test('TAG probes the saved native route with synthetic input; overlapping stages do not start', async t => {
-  let begin, release, calls = 0, seen;
-  const entered = new Promise(resolve => { begin = resolve; }), gate = new Promise(resolve => { release = resolve; });
-  const f = await fixture(t, new Map(), { async *stream(input) {
-    calls++; seen = input; begin(); await gate;
-    yield { type: 'text-delta', text: JSON.stringify([{ text: input.messages[0].content[0].text, tags: ['indentation'] }]) };
-    yield { type: 'finish', reason: { kind: 'stop' } };
-  } });
-  await f.request('POST', { stage: 'TAG', model: 'm', provider: 'p' });
-  const first = f.request('POST', probeInput('TAG'));
-  await entered;
-  try { await expectProbe(await f.request('POST', probeInput('JEV')), 'JEV', 'BUSY'); } finally { release(); }
-  await expectProbe(await first, 'TAG', 'OK');
-  assert.equal(calls, 1); assert.equal(seen.provider, 'p'); assert.equal(seen.model, 'm');
-  assert.equal(seen.sessionId, undefined);
-  assert.deepEqual(seen.messages, [{ role: 'user', content: [{ type: 'text', text: 'I always prefer two spaces for indentation.' }] }]);
-  assert.equal(f.counts().reads, 1); assert.equal(f.counts().writes, 1);
-  f.ctx.get('llm').stream = async function* () { throw new Error(marker); };
-  await expectProbe(await f.request('POST', probeInput('TAG')), 'TAG', 'UPSTREAM_ERROR');
+test('overlapping probes do not start a second credential read', async t => {
+  const f = await fixture(t);
+  let begin, release;
+  const entered = new Promise(resolve => { begin = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  f.credentials.readRecord = async () => { begin(); await gate; };
+  const first = f.request('POST', probeInput('JEV')); await entered;
+  try { await expectProbe(await f.request('POST', probeInput('TAG')), 'TAG', 'BUSY'); } finally { release(); }
+  await expectProbe(await first, 'JEV', 'NOT_CONFIGURED');
 });
 
 test('JEV probes saved System One credentials using one synthetic question and redacts errors', async t => {

@@ -1,1 +1,1 @@
-{"meta":{"title":"DSH workspace memory","description":"Configure the tagging and JEV models in Settings → Workspace memory. Tag project conventions and recall relevant notes within the same workspace."}}
+{"meta":{"title":"DSH workspace memory","description":"With intent recognition on, each eligible direct message is sent to the configured JEV service to determine its action and scope. Without JEV, no memories are written. Recall spans session, project and profile-wide memories."}}
