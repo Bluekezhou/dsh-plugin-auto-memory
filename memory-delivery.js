@@ -25,7 +25,9 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
     const interactive=body.options.length>0||body.input===true;
     if(interactive && typeof fn!=='function')throw Error('Missing memory task handler');
     r.fn=null;const version=++r.version,card={id:r.id,version,text:body.text,options:body.options.map(({label,value})=>({label,value})),input:body.input===true};
-    r.card=card;r.until=now()+ttl;r.done=!interactive;
+    const transient=r.channel==='web' && !interactive && body.cancelled===true;
+    r.card=card;r.until=now()+(transient?Math.min(ttl,4000):ttl);r.done=!interactive;
+    if(transient)r.transient=true;
     const handle=value=>act(session.id,r.id,version,value,r.channel);
     const write=async()=>{
       if(!valid(r)||version!==r.version)return;
@@ -45,9 +47,9 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
     try{const ok=await fn(value);if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:ok===false?'此操作已失效，请重新发起记忆任务。':'此操作已处理。',options:[]});return ok!==false;}
     catch{if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:'未能确认操作结果，请重新核对记忆状态。',options:[]}).catch(()=>{});return false;}
   }
-  function list(sid){const s=agents()?.get(sid)?.session;if(!live(s))return [];return [...(sessions.get(s)?.values()??[])].filter(r=>r.channel==='web'&&valid(r)&&r.card).slice(-12).map(r=>structuredClone(r.card));}
+  function list(sid){const s=agents()?.get(sid)?.session;if(!live(s))return [];return [...(sessions.get(s)?.values()??[])].filter(r=>r.channel==='web'&&valid(r)&&r.card).slice(-12).map(r=>({...structuredClone(r.card),...(r.transient && {remainingMs:Math.max(0,r.until-now())})}));}
   function clear(s){for(const r of sessions.get(s)?.values()??[])drop(r)}
   function close(){stopped=true;clearInterval(timer);for(const r of tasks.values())drop(r)}
   ctx.effect?.(()=>close);
-  return {observe,publish,act,list,clear,close,deliver:(s,id,text)=>publish(s,id,{text,options:[]})};
+  return {observe,publish,act,list,clear,close,deliver:(s,id,text,{cancelled=false}={})=>publish(s,id,{text,options:[],cancelled})};
 }

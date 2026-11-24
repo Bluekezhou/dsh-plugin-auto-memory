@@ -42,7 +42,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
       !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id) && (ticket ? pending.get(session)===ticket && ticket.until>Date.now() && channel(session,replyId,input)===origin : (!hint.isCurrent || hint.isCurrent())) && scopeKeys(session)?.[scope]===key && scopeKeys(session)?.project===projectKey;
     if(!alive())return true;
     const analysis=(outcome,reason)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason})});}catch{/* optional */}};
-    const receipt=async(text,outcome='failed',reason)=>{if(!alive())return false;analysis(outcome,reason);try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
+    const receipt=async(text,outcome='failed',reason,options)=>{if(!alive())return false;analysis(outcome,reason);try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
     if(!isSafe(input)){await receipt('未保存：这条记忆请求未通过内容筛查。','failed','policy-blocked');return true;}
     if(busy.has(session)||busy.size>=4){await receipt('未启动新的记忆任务：已有任务正在处理，请稍后重试。','failed','policy-blocked');return true;}
     pending.delete(session);busy.set(session,control);
@@ -79,7 +79,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
           if(!published || claimed || !alive() || ticket!==page || typeof value!=='string' || busy.has(session) || busy.size>=4)return false;
           if(!form.options.some(o=>o.value===value) && !(form.input && value.trim().length>=4 && value.length<=800 && isSafe(value) && isEvidenceText('assistant',value)))return false;
           claimed=true; busy.set(session,control);setDeadline();
-          try {if(value==='cancel') await receipt('已取消，本次未保存。','skipped'); else await next(value);}
+          try {if(value==='cancel') await receipt('已取消，本次未保存。','skipped',undefined,{cancelled:true}); else await next(value);}
           catch(error){await failed(error);}
           finally{if(ticket===page && pending.get(session)===page)pending.delete(session);busy.delete(session);}
           return true;

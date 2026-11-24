@@ -1,5 +1,12 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createMemoryTasks} from './memory-delivery.js';
-function setup(t){const s={id:'origin'},other={id:'other'},agent=session=>({session,inject:()=>assert.fail('must not inject'),followup:()=>assert.fail('must not wake')});const services={agents:new Map([[s.id,agent(s)],[other.id,agent(other)]])};let time=0;const tasks=createMemoryTasks({get:k=>services[k]},{now:()=>time,ttl:1000});t.after(tasks.close);return {s,tasks,services,expire:()=>time=1000}}
+function setup(t,ttl=1000){const s={id:'origin'},other={id:'other'},agent=session=>({session,inject:()=>assert.fail('must not inject'),followup:()=>assert.fail('must not wake')});const services={agents:new Map([[s.id,agent(s)],[other.id,agent(other)]])};let time=0;const tasks=createMemoryTasks({get:k=>services[k]},{now:()=>time,ttl});t.after(tasks.close);return {s,tasks,services,setTime:n=>time=n,expire:()=>time=ttl}}
+test('only cancelled web receipts disappear after four seconds',async t=>{
+ const {s,tasks,setTime}=setup(t,60000);
+ for(const id of ['cancelled','saved'])tasks.observe(s,id,'web');
+ await tasks.deliver(s,'cancelled','已取消',{cancelled:true});await tasks.deliver(s,'saved','已保存');
+ setTime(3999);assert.equal(tasks.list(s.id)[0].remainingMs,1);
+ setTime(4000);assert.deepEqual(tasks.list(s.id).map(c=>c.text),['已保存']);
+});
 const form={text:'此约定要应用到哪个范围？',options:[{label:'系统',value:'system'}]};
 test('web controls update the same task without entering the agent; no cross-session or stale writes',async t=>{const {s,tasks}=setup(t);tasks.observe(s,'original','web');let n=0;await tasks.publish(s,'original',form,async v=>{assert.equal(v,'system');n++;await tasks.deliver(s,'original','已保存');return true});
  const [card]=tasks.list(s.id);assert.equal(tasks.list('other').length,0);for(const [sid,version,value] of [['other',card.version,'system'],[s.id,0,'system'],[s.id,card.version,'anything']])assert.equal(await tasks.act(sid,card.id,version,value,'web'),false);

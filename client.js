@@ -182,7 +182,7 @@ window.__ModuleLoader__.load({
       const [text, setText] = useState('');
       const button = (label, value, key) => h('button', { type: 'button', key, disabled: busy || !value.trim(),
         'data-pending': pendingKey === key ? '' : undefined, onClick: () => submit(card, value, key) }, label);
-      return h('article', null, h('p', null, card.text),
+      return h('article', null, h('p', { role: card.remainingMs != null ? 'status' : undefined }, card.text),
         !!card.options.length && h('div', { className: 'choices' }, card.options.map(o => button(o.label, o.value, `option:${o.value}`))),
         card.input && h('label', null, t('supplement'), h('textarea', { rows: 2, maxLength: 2048, value: text, disabled: busy,
           onChange: e => setText(e.target.value), onKeyDown: e => e.stopPropagation() })),
@@ -195,7 +195,8 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const url = `/api/auto-memory/tasks?sessionId=${encodeURIComponent(sessionId)}`;
         const base = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
-        let read, write, timer, stopped = false;
+        let read, write, timer, stopped = false, expiryTimers = [];
+        function clearExpiry() { expiryTimers.forEach(clearTimeout); expiryTimers = []; }
         const readable = () => !stopped && !document.hidden;
         async function refresh() {
           clearTimeout(timer);
@@ -213,7 +214,12 @@ window.__ModuleLoader__.load({
             const data = await r.json();
             if (!Array.isArray(data) || !data.every(card => typeof card?.id === 'string' && Number.isSafeInteger(card.version) &&
                 typeof card.text === 'string' && Array.isArray(card.options) && card.options.every(o => typeof o?.label === 'string' && typeof o.value === 'string'))) throw new Error();
-            if (!c.signal.aborted && !stopped) { setCards(data); setOffline(false); }
+            if (!c.signal.aborted && !stopped) {
+              clearExpiry(); setCards(data); setOffline(false);
+              for (const card of data) if (Number.isFinite(card.remainingMs)) {
+                expiryTimers.push(setTimeout(() => setCards(prev => prev.filter(other => other.id !== card.id || other.version !== card.version)), card.remainingMs));
+              }
+            }
           } catch { if (!stopped && read === c) setOffline(true); }
           finally {
             clearTimeout(timeout);
@@ -235,7 +241,7 @@ window.__ModuleLoader__.load({
           finally { clearTimeout(timeout); write = null; if (!stopped) { setPending(null); setOffline(true); void refresh(); } }
         };
         void refresh(); document.addEventListener('visibilitychange', refresh);
-        return () => { stopped = true; clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
+        return () => { stopped = true; clearExpiry(); clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
       }, [sessionId]);
       return cards.length || message ? h('section', { className: 'dsh-memory-tasks', 'aria-label': t('taskTitle') }, h('style', null, taskCss),
         message && h('aside', null, h('p', { role: 'status' }, t(message)), h('button', { type: 'button', onClick: () => setMessage('') }, t('dismiss'))),

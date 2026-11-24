@@ -106,7 +106,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
       let result, original = {event,text:input};
       if (state?.phase) {
         rootMid = state.rootMid;
-        if (no.test(text)) { observe('feedback','cancelled',{action:state.intent ?? 'forget'}); await tell('已取消，没有更改或撤回记忆。'); return true; }
+        if (no.test(text)) { observe('feedback','cancelled',{action:state.intent ?? 'forget'}); await deliver(session,m.id,'已取消，没有更改或撤回记忆。',{cancelled:true}); return true; }
         if (state.phase === 'confirm' && yes.test(text)) {
           observe('feedback','confirmed',{scope:state.row.scope});
           let retired;
