@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { isJevDiagnosticLabel } from './jev.js';
 
 // The only journal writer for intent events. Never spread caller data into a record.
 export const PREFIX = '[memory-intent] ';
@@ -26,6 +27,16 @@ const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify'], reason:
 const validScores = (x, keys) => plain(x) && keys.every(k => Object.hasOwn(x, k) && Number.isFinite(x[k]) && x[k] >= 0 && x[k] <= 1);
 const numeric = { count: 1000000, elapsedMs: 86400000 };
 const isRef = s => typeof s === 'string' && s.length === 24 && /^[0-9a-f]+$/.test(s);
+const failures = ['timeout','aborted','http','network','invalid_response','configuration','unknown'];
+const diagnosticEvent = r => r.stage === 'route' && r.outcome === 'classified' && r.action === 'unavailable';
+function validDiagnostic(d) {
+  return plain(d) && failures.includes(d.failure) && Object.keys(d).every(k => {
+    if (k === 'failure') return true;
+    if (k === 'host' || k === 'model') return isJevDiagnosticLabel(d[k], k);
+    if (k === 'timeoutMs') return whole(d[k], 86400000) && d[k] > 0;
+    return k === 'httpStatus' && d.failure === 'http' && whole(d[k], 599) && d[k] >= 300;
+  });
+}
 // The CLI revalidates the entire untrusted envelope; not even unknown property names reach output.
 export function validRecord(r) {
   if (!plain(r) || !validPair(r.stage, r.outcome)) return false;
@@ -39,6 +50,7 @@ export function validRecord(r) {
   return Object.keys(r).every(k => {
     if (['v','policy','stage','outcome','ref'].includes(k)) return true;
     if (k === 'root') return isRef(r.root);
+    if (k === 'diagnostic') return v2 && diagnosticEvent(r) && validDiagnostic(r.diagnostic);
     if (Object.hasOwn(enums, k)) return enums[k].includes(r[k]);
     if (Object.hasOwn(numeric, k)) return whole(r[k], numeric[k]);
     const keys = k === 'scores' ? SCORE_KEYS : v2 && k === 'scopeScores' ? SCOPE_KEYS : null;
@@ -79,6 +91,12 @@ export function createIntentAnalysis(ctx) {
       if (stage === 'route' && outcome === 'classified' && validScores(input.scores, SCORE_KEYS) && validScores(input.scopeScores, SCOPE_KEYS)) {
         r.scores = Object.fromEntries(SCORE_KEYS.map(k => [k, input.scores[k]]));
         r.scopeScores = Object.fromEntries(SCOPE_KEYS.map(k => [k, input.scopeScores[k]]));
+      }
+      if (diagnosticEvent(r) && validDiagnostic(input.diagnostic)) {
+        // Copy known primitive fields only; never invoke caller-supplied serializers.
+        const d = input.diagnostic;
+        r.diagnostic = Object.fromEntries(['failure','model','host','timeoutMs','httpStatus']
+          .filter(k => Object.hasOwn(d,k)).map(k => [k,d[k]]));
       }
       emit(r);
     } catch { /* do not log the input or exception */ }

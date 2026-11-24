@@ -1,5 +1,5 @@
 import { isSafe } from './engine.js';
-import { jevTransport } from './jev.js';
+import { jevTransport, jevDiagnostic } from './jev.js';
 
 // Admit the complete direct message; never infer an action or a storage tier locally.
 const privateData = /私密|隐私|保密|机密|敏感|私钥|助记词|\b(?:private|confidential|sensitive|mnemonic)\b|\.env\b|\.ssh\b/iu;
@@ -64,23 +64,30 @@ function resolveScope(action,scores) {
   return tier ? {action,...tier} : {action:'scope-clarify',intent:action,scopeSource:'uncertain'};
 }
 
+// Read once per classification so transport and telemetry share exactly one deadline.
+export function intentTimeoutMs(value = process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS) {
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(n) && n >= 1000 && n <= 30000 ? n : 6000;
+}
+
 /** Classify only the current human message. Local retrieval hints never reach the decision model. */
 export async function classifyMemoryIntent(text, { onAnalysis, ...options } = {}) {
-  const start = performance.now();
-  let result = {action:'none'}, reason = 'local_skip', scores, scopeScores;
+  const start = performance.now(), timeoutMs = intentTimeoutMs();
+  let result = {action:'none'}, reason = 'local_skip', scores, scopeScores, diagnostic;
   if (!isMemoryIntentBlocked(text)) try {
-    const values = await jevTransport(options)({user_message:clean(text)}, questions);
+    const values = await jevTransport(options, timeoutMs)({user_message:clean(text)}, questions);
     const all = Object.fromEntries(values.map(({id,p})=>[id,p]));
     scores = Object.fromEntries(Object.keys(actions).map(k=>[k,all[k]]));
     scopeScores = Object.fromEntries(Object.keys(scopes).map(k=>[k,all['scope_'+k]]));
     const [action,why] = decide(scores);
     result = resolveScope(action,scopeScores);
     reason = result.action === 'scope-clarify' ? 'ambiguous_scope' : why;
-  } catch {
-    result = {action:'unavailable'}; reason = options.signal?.aborted ? 'aborted' : 'service_unavailable';
+  } catch (error) {
+    diagnostic = jevDiagnostic(error, options, timeoutMs);
+    result = {action:'unavailable'}; reason = diagnostic.failure === 'aborted' ? 'aborted' : 'service_unavailable';
   }
   if (typeof onAnalysis === 'function') try {
-    Promise.resolve(onAnalysis({...result,...(scores && {scores,scopeScores}),reason,policy:'intent-v2',elapsedMs:Math.round(performance.now()-start)})).catch(()=>{});
+    Promise.resolve(onAnalysis({...result,...(scores && {scores,scopeScores}),...(diagnostic && {diagnostic}),reason,policy:'intent-v2',elapsedMs:Math.round(performance.now()-start)})).catch(()=>{});
   } catch { /* observational only */ }
   return result;
 }

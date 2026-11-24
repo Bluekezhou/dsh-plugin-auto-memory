@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import test from 'node:test';
-import { recallJev } from './jev.js';
+import { jevDiagnostic, recallJev } from './jev.js';
+
+test('unknown errors never log caller-controlled causes, URL path, userinfo, or configured key', () => {
+  const err = Object.assign(new Error('private error'), {failure:'http',httpStatus:401});
+  assert.deepEqual(jevDiagnostic(err,{baseUrl:'https://name:pass@opencode.ai/private?q=private',model:'paid/jev',apiKey:'pass'}),
+    {failure:'unknown',host:'opencode.ai',model:'paid/jev',timeoutMs:2000});
+  assert.deepEqual(jevDiagnostic(err,{baseUrl:'https://abc123.example/private',model:'provider/abc123',apiKey:'abc123'}),{failure:'unknown',timeoutMs:2000});
+});
 
 async function mock(t, reply) {
   const requests = [];

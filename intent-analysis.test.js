@@ -82,6 +82,24 @@ test('one eight-question router transaction produces one scored and sanitized de
   assert.deepEqual(record.scores,scores); assert.deepEqual(record.scopeScores,scopeScores); assert.doesNotMatch(lines[0],/redacted|青杉|代号/);
 });
 
+test('JEV failure reaches the journal and report without request or response secrets', async t => {
+  const {log,lines} = harness();
+  const previous=process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS;
+  process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS='6500';
+  t.after(()=>{if(previous===undefined)delete process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS; else process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS=previous;});
+  t.mock.method(globalThis,'fetch',async()=>new Response('private-upstream-detail',{status:429}));
+  const route=createIntentRouter({analysis:log,optionsFor:async()=>({apiKey:'private-key',model:'jev-paid',baseUrl:'https://example.org/private-path'})});
+  await route({mid:'private-id',text:'请记住项目默认使用 pnpm'});
+  const r=parse(lines[0]); assert.ok(validRecord(r)); assert.equal(r.reason,'service_unavailable');
+  assert.deepEqual(r.diagnostic,{failure:'http',model:'jev-paid',host:'example.org',timeoutMs:6500,httpStatus:429});
+  assert.doesNotMatch(lines[0],/private-|pnpm/);
+  const report=await intentReport(lines); assert.equal(report.byJevFailure.http,1); assert.equal(report.byJevHttpStatus[429],1);
+  for (const unsafe of [{raw:'private'}, {failure:'private'}, {model:'bad?token=private'}, {host:'user@example.org'}, {httpStatus:'429'}]) {
+    const d={...r.diagnostic,...unsafe}; assert.equal(validRecord({...r,diagnostic:d}),false);
+    log({...r,mid:'a',diagnostic:d}); assert.equal(parse(lines.at(-1)).diagnostic,undefined);
+  }
+});
+
 test('mixed replay keeps policy versions and independent score families separate', async () => {
   const {log,lines} = harness();
   const event = {mid:'private-topic', stage:'route', outcome:'classified', scores, scopeScores};

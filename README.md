@@ -67,6 +67,12 @@ journalctl --user -u dsh.service --since '24 hours ago' -o cat --no-pager | node
 - **存储**：沿用原 profile 的 `auto-memory` 私有子目录、SQLite 分区与 512 条上限；升级不清库。旧标签不自动重打，但旧条目会交给 JEV 判断相关性。敏感筛查无法识别所有私人信息；配置外部模型即意味着允许上述数据发送给相应服务。
 - **历史边界**：本插件不读取其他产品的历史记忆库。不同会话之间共享的只有相应项目/系统范围的活跃记忆，不共享可查询的会话日志。
 
+## 分类失败排查
+
+召回继续使用 2 秒预算。意图分类独立使用 6 秒预算；如需调整，可给 DSH 宿主进程设置 `DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS`（1000–30000 的整数毫秒，非法值回落到 6000）。更改服务环境后需重新加载相应进程。分类不会因超时自动重试。
+
+使用 systemd journal 的主机可运行 `journalctl --since today -o cat -g '\[memory-intent\]'`。分类失败仍保留 `reason`；新版 `diagnostic.failure` 区分 `timeout`（本地期限耗尽）、`aborted`（调用方取消）、`http`（见 `httpStatus`）、`network`（没有可用 HTTP 响应）、`invalid_response`、`configuration` 和 `unknown`。`model`、`host` 来自该次调用的配置，仅记录安全标识；不会输出密钥、完整 URL、正文或原始异常。`timeoutMs` 是配置的期限，`elapsedMs` 是实际耗时，耗时接近期限不等于确认超时。旧记录无法反推具体故障。将上述命令的输出传给 `node intent-report.js` 可查看 `byJevFailure` 和 `byJevHttpStatus` 汇总。
+
 ## 试用与验证
 
 在会话 A 说「记住这个项目的约定：本仓库的锁文件由 pnpm 维护。」收到已保存回执后，在同一创建目录新开会话 B 问「新同事装开发环境时该选哪套工具？」不必引用 A。是否命中取决于写入结果和 JEV 对该问题的相关性评分。

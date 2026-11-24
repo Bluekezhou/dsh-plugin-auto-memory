@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import test from 'node:test';
-import {classifyMemoryIntent,isNoStoreRequest,mayNeedMemoryIntent} from './intent-jev.js';
+import {classifyMemoryIntent,intentTimeoutMs,isNoStoreRequest,mayNeedMemoryIntent} from './intent-jev.js';
 
 const ids=['maintain','forget','lookup','none'], scopes=['session','project','system','unspecified'];
 const axis=(labels,id,top=.95)=>Object.fromEntries(labels.map(k=>[k,k===id?top:.06]));
@@ -76,12 +76,39 @@ test('missing scope answer, protocol failures, cancellation and absent credentia
   let reply;const {options,requests}=await endpoint(t,(_b,r)=>reply(r));
   for(const bad of [r=>r.end('garbage'),r=>r.end(JSON.stringify(answers(axis(ids,'maintain')))),r=>r.end(JSON.stringify(answers(values(axis(ids,'lookup'),{...axis(scopes,'project'),system:'0.1'})))),r=>r.writeHead(429).end('remote details'),r=>r.end('x'.repeat(65537))]){
     reply=bad;let m;assert.deepEqual(await classifyMemoryIntent('普通文本',{...options,onAnalysis:x=>{m=x;}}),{action:'unavailable'});
-    assert.deepEqual(Object.keys(m).sort(),['action','elapsedMs','policy','reason']);assert.equal(m.reason,'service_unavailable');
+    assert.deepEqual(Object.keys(m).sort(),['action','diagnostic','elapsedMs','policy','reason']);assert.equal(m.reason,'service_unavailable');
+    assert.deepEqual(m.diagnostic,{model:'test-jev',host:'127.0.0.1',timeoutMs:intentTimeoutMs(),...(m.diagnostic.httpStatus ? {failure:'http',httpStatus:429} : {failure:'invalid_response'})});
   }
   const before=requests.length;
   for(const [opts,reason] of [[{apiKey:''},'service_unavailable'],[{baseUrl:'http://example.test'},'service_unavailable'],[{signal:AbortSignal.abort()},'aborted']]){
     let m;assert.deepEqual(await classifyMemoryIntent('普通文本',{...options,...opts,onAnalysis:x=>{m=x;}}),{action:'unavailable'});assert.equal(m.reason,reason);
+    assert.equal(m.diagnostic.failure,reason==='aborted'?'aborted':'configuration');
   }
   assert.equal(requests.length,before);
   const abort=new AbortController();reply=r=>{r.write('{');abort.abort();};assert.deepEqual(await classifyMemoryIntent('普通文本',{...options,signal:abort.signal}),{action:'unavailable'});
+});
+
+test('failed transport identifies network and body deadline, not payload or path',async t=>{
+  const old=process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS;
+  process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS='1000';
+  t.after(()=>{if(old===undefined) delete process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS;else process.env.DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS=old;});
+  const get=async options=>{let d;await classifyMemoryIntent('普通文本',{...options,onAnalysis:m=>{d=m.diagnostic;}});return d;};
+  const stalled=await endpoint(t,(_,r)=>r.write('{'));
+  assert.deepEqual(await get({...stalled.options,model:'provider/jev-paid'}),{failure:'timeout',timeoutMs:intentTimeoutMs(),host:'127.0.0.1',model:'provider/jev-paid'});
+  assert.equal(stalled.requests.length,1);
+  const reset=await endpoint(t,(_,r)=>r.destroy());
+  assert.deepEqual(await get({...reset.options,baseUrl:reset.options.baseUrl+'/private-path',model:'sk-secret-example'}),{failure:'network',timeoutMs:intentTimeoutMs(),host:'127.0.0.1'});
+  assert.deepEqual(await get({apiKey:'',baseUrl:'https://sk-secret-example.test/never-log',model:'x'.repeat(120)}),{failure:'configuration',timeoutMs:intentTimeoutMs()});
+});
+
+test('HTTP 204 with a null body is an invalid response, not a network error',async t=>{
+  const {options}=await endpoint(t,(_,r)=>r.writeHead(204).end());
+  let metrics;
+  assert.deepEqual(await classifyMemoryIntent('普通文本',{...options,onAnalysis:m=>{metrics=m;}}),{action:'unavailable'});
+  assert.deepEqual(metrics.diagnostic,{failure:'invalid_response',model:'test-jev',host:'127.0.0.1',timeoutMs:intentTimeoutMs()});
+});
+
+test('classification budget accepts only integer milliseconds within bounds',()=>{
+  for (const s of ['', '999','30001','6000.5','1e3','-1000','6000ms',' 1000','1000\n']) assert.equal(intentTimeoutMs(s),6000,s);
+  for (const s of ['1000','30000','4567']) assert.equal(intentTimeoutMs(s),Number(s));
 });

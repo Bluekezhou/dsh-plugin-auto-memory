@@ -18,9 +18,11 @@ export function createIntentRouter({optionsFor,signal,analysis,classifier=classi
       record({mid,stage:'route',outcome:'filtered',action:'none',reason:'local_skip'});
       return {action:'none'};
     }
+    let readingSettings=true;
     try{
       signal?.throwIfAborted();
       let metrics={};const opts=await optionsFor('JEV');
+      readingSettings=false;
       const {topic:proposed,...result}=await classifier(text,{...opts,signal,onAnalysis:m=>{metrics=m;}});
       const {action}=result;
       const {scope,scopeSource}=result;
@@ -46,7 +48,8 @@ export function createIntentRouter({optionsFor,signal,analysis,classifier=classi
       const key=action==='lookup'?term:subject;
       return {...result,...(key?{topic:key}:{})};
     }catch{
-      record({mid,stage:'route',outcome:'classified',action:'unavailable',reason:signal?.aborted?'aborted':'service_unavailable'});
+      record({mid,stage:'route',outcome:'classified',action:'unavailable',reason:signal?.aborted?'aborted':'service_unavailable',
+        diagnostic:{failure:signal?.aborted?'aborted':readingSettings?'configuration':'unknown'}});
       return {action:'unavailable'};
     }
   };
