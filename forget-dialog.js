@@ -124,10 +124,13 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
           return true;
         }
         if (state.phase === 'action' && state.choices.includes(text)) {
-          await prompt('',{phase:'scope',intent:text,original:state.original,topic:state.topic});
-          return true;
-        }
-        if (state.phase === 'global-confirm' && yes.test(text)) {
+          if (!state.scope) {
+            await prompt('',{phase:'scope',intent:text,original:state.original,topic:state.topic});
+            return true;
+          }
+          original=state.original;
+          result={action:text,topic:state.topic,scope:state.scope,scopeSource:state.scopeSource};
+        } else if (state.phase === 'global-confirm' && yes.test(text)) {
           original=state.original;
           result={action:'maintain',scope:'system',scopeSource:'confirmed'};
           observe('feedback','confirmed',{action:'maintain',scope:'system',scopeSource:'confirmed'});
@@ -164,7 +167,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
         if (result.action === 'clarify-action') {
           const opts = result.choices;
           if (topic && Array.isArray(opts) && opts.length === 2 && opts[0] !== opts[1] && opts.every(k => Object.hasOwn(verbs,k))) {
-            if (taskUI) await prompt('',{phase:'action',choices:[...opts],topic,original});
+            if (taskUI) await prompt('',{phase:'action',choices:[...opts],topic,original,scope:result.scope,scopeSource:result.scopeSource});
             else await tell(`关于「${topic}」，你是想${verbs[opts[0]]}，还是${verbs[opts[1]]}？`);
           }
           return true;

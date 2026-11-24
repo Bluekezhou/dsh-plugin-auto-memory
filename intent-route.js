@@ -1,4 +1,4 @@
-import {classifyMemoryIntent,isMemoryIntentBlocked} from './intent-jev.js';
+import {classifyMemoryIntent,isMemoryIntentBlocked,resolvedTier} from './intent-jev.js';
 import {isSafe} from './engine.js';
 
 // LOCAL retrieval hints only. Neither scope nor permission to act derives from wording.
@@ -40,7 +40,7 @@ export function createIntentRouter({optionsFor,signal,analysis,classifier=classi
          if(!scores || metrics.reason!=='close_scores') return {action:'none'};
         const [first,second,third]=['maintain','forget','lookup'].sort((a,b)=>scores[b]-scores[a]);
         if(!(scores[second]>=.70 && scores[second]-Math.max(scores.none,scores[third])>=.10)) return {action:'none'};
-        return {action:'clarify-action',choices:[first,second],...(subject?{topic:subject}:{})};
+        return {action:'clarify-action',choices:[first,second],...resolvedTier(s),...(subject?{topic:subject}:{})};
       }
       if(!['maintain','lookup','forget','scope-clarify'].includes(action)) return result;
       const key=action==='lookup'?term:subject;

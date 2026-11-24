@@ -35,7 +35,7 @@ const question = meaning => ({ type:'noul', instructions:'Assess the actual spee
 const examples = ' Judge meaning, not keywords: “一般记忆都是项目记忆” discusses policy; “优化相关代码或任务提示词” is a code task; “还没有更改记忆。你想查看已有条目” quotes a receipt. These are NONE. “记住：以后发布前运行测试” is MAINTAIN; “查一下关于默认范围的记忆” is LOOKUP; “撤回关于默认范围的记忆” is FORGET.';
 const questions = Object.fromEntries([
   ...Object.entries(actions).map(([id,meaning]) => [id,question(meaning + examples)]),
-  ...Object.entries(scopes).map(([id,meaning]) => ['scope_' + id,question('Assess the storage/search tier, distinguishing where the convention applies from where it is to be kept. A universal convention such as “无论是什么项目，开发都需要注意函数名需要规范一点” designates cross-project use without needing a magic phrase. If the user qualifies it with “但只在本会话保存”, the storage tier is session, NOT system. A mention of these example phrases or a question about classification is not a designation. ' + meaning)]),
+  ...Object.entries(scopes).map(([id,meaning]) => ['scope_' + id,question('Recognize clear scope from natural language without requiring a tier label: “只在这次对话里” confines it to session; “这个仓库的约定” identifies a repository-specific rule; “我所有项目都按这个来” applies across projects. If scope is genuinely unclear do not force a choice. Assess the storage/search tier, distinguishing where the convention applies from where it is to be kept. A universal convention such as “无论是什么项目，开发都需要注意函数名需要规范一点” designates cross-project use without needing a magic phrase. If the user qualifies it with “但只在本会话保存”, the storage tier is session, NOT system. A mention of these example phrases or a question about classification is not a designation. ' + meaning)]),
 ]);
 const policy = { maintain:[.80,.15], forget:[.88,.20], lookup:[.72,.12], none:[.70,.10] };
 const epsilon = 1e-12;
@@ -49,14 +49,19 @@ function decide(scores) {
   if (top-runnerUp+epsilon < margin) return ['ambiguous','close_scores'];
   return [id,'accepted'];
 }
-function resolveScope(action, scores) {
-  if (!['maintain','forget','lookup'].includes(action)) return {action};
+export function resolvedTier(scores) {
+  if (!scores || !Object.keys(scopes).every(k => Number.isFinite(scores[k]) && scores[k]>=0 && scores[k]<=1)) return null;
   const [[id,top],[,next]] = ranked(scores);
   // A plausible but unconfirmed global intent must never become a narrower write.
-  if (id === 'system' && top >= .90 && top-next+epsilon >= .20) return {action,scope:id,scopeSource:'explicit'};
-  if (scores.system >= .60 || top < .75 || top-next+epsilon < .15) return {action:'scope-clarify',intent:action,scopeSource:'uncertain'};
-  if (id !== 'unspecified') return {action,scope:id,scopeSource:'explicit'};
-  return {action,scope:'project',scopeSource:'default'};
+  if (id === 'system' && top >= .90 && top-next+epsilon >= .20) return {scope:id,scopeSource:'explicit'};
+  if (scores.system >= .60 || top < .75 || top-next+epsilon < .15) return null;
+  if (id !== 'unspecified') return {scope:id,scopeSource:'explicit'};
+  return {scope:'project',scopeSource:'default'};
+}
+function resolveScope(action,scores) {
+  if (!['maintain','forget','lookup'].includes(action)) return {action};
+  const tier=resolvedTier(scores);
+  return tier ? {action,...tier} : {action:'scope-clarify',intent:action,scopeSource:'uncertain'};
 }
 
 /** Classify only the current human message. Local retrieval hints never reach the decision model. */

@@ -171,6 +171,19 @@ function withTasks(options={}) {
   return {...fixture({taskUI:(session,mid,form,answer)=>{cards.push({session,mid,form,answer})},...options}),cards};
 }
 
+test('只澄清不确定的动作，沿用原请求中已判定的范围',async()=>{
+  const {createIntentRouter}=await import('./intent-route.js');
+  for(const scope of ['session','project','system']) {
+    const classify=createIntentRouter({optionsFor:async()=>({}),classifier:async(_,o)=>{
+      o.onAnalysis({reason:'close_scores',scores:{maintain:.84,lookup:.8,forget:.1,none:.1},scopeScores:{session:.1,project:.1,system:.1,unspecified:.1,[scope]:.96}});
+      return {action:'ambiguous'};
+    }});
+    const h=withTasks({classify});await h.send('项目代号');assert.equal(h.intents.length,0);
+    assert.ok(await h.cards[0].answer('lookup'));assert.equal(h.cards.length,1);
+    assert.deepEqual(h.intents[0][0],{action:'lookup',scope,scopeSource:'explicit',topic:'代号'});
+  }
+});
+
 test('独立待办：主题、候选、确认只能通过卡片继续；普通聊天保留待办，重复点击不重复执行',async()=>{
   const h=withTasks();h.rows.push(row('project','白鹭'));
   await h.send('移除相关记忆');const [topic]=h.cards;
