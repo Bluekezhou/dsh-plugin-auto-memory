@@ -75,7 +75,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         if(!alive())return;
         const page=ticket={until:Date.now()+15*60000}; pending.set(session,page);
         let published=false,claimed=false;
-        try {await taskUI(session,mid,{...form,text:`【${scopes[scope]}范围】${form.text}`},async value=>{
+        try {await taskUI(session,mid,{...form,autoDismiss:true,text:`【${scopes[scope]}范围】${form.text}`},async value=>{
           if(!published || claimed || !alive() || ticket!==page || typeof value!=='string' || busy.has(session) || busy.size>=4)return false;
           if(!form.options.some(o=>o.value===value) && !(form.input && value.trim().length>=4 && value.length<=800 && isSafe(value) && isEvidenceText('assistant',value)))return false;
           claimed=true; busy.set(session,control);setDeadline();

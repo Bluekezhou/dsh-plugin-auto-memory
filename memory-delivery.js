@@ -25,6 +25,7 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
     const interactive=body.options.length>0||body.input===true;
     if(interactive && typeof fn!=='function')throw Error('Missing memory task handler');
     r.fn=null;const version=++r.version,card={id:r.id,version,text:body.text,options:body.options.map(({label,value})=>({label,value})),input:body.input===true};
+    if(r.channel==='web' && interactive && body.autoDismiss===true)card.autoDismiss=true;
     const transient=r.channel==='web' && !interactive && body.cancelled===true;
     r.card=card;r.until=now()+(transient?Math.min(ttl,4000):ttl);r.done=!interactive;
     if(transient)r.transient=true;

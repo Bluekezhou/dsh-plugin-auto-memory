@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
         loading: '正在读取设置…', retry: '重新读取', loadError: '未能读取设置。请检查连接后重试。',
         denied: '当前连接无权管理工作区记忆设置。', invalid: '未能保存。请检查地址、模型 ID 和密钥格式。',
         saveError: '未能确认保存结果。请检查连接后重试。',
-        submitting: '正在提交…', taskTitle: '记忆任务', offline: '暂时无法读取任务，已暂停提交。连接恢复后会自动刷新。', supplement: '补充说明', submitText: '提交说明', stale: '任务已更新或关闭，请查看最新状态。', taskError: '未能确认提交结果，请查看最新任务后重试。', dismiss: '关闭提示',
+        submitting: '正在提交…', taskTitle: '记忆任务', offline: '暂时无法读取任务，已暂停提交。连接恢复后会自动刷新。', supplement: '补充说明', submitText: '提交说明', stale: '任务已更新或关闭，请查看最新状态。', taskError: '未能确认提交结果，请查看最新任务后重试。', dismiss: '关闭提示', countdown: '{n} 秒后自动隐藏',
       },
       en: {
         title: 'Workspace memory', intro: 'Saving memory, even an explicit “remember” request, requires intent recognition and a working JEV API key. JEV determines the action and scope; the conversation model extracts the content.',
@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
         loading: 'Loading settings…', retry: 'Reload settings', loadError: 'Could not load settings. Check the connection and try again.',
         denied: 'This connection cannot manage workspace memory settings.', invalid: 'Could not save. Check the URL, model ID and API key format.',
         saveError: 'Could not confirm the save. Check the connection and try again.',
-        submitting: 'Submitting…', taskTitle: 'Memory tasks', offline: 'Tasks are unavailable. Submission is paused until the next refresh.', supplement: 'Additional details', submitText: 'Submit details', stale: 'This task changed or closed. Check the latest state.', taskError: 'Submission could not be confirmed. Check the latest tasks before retrying.', dismiss: 'Dismiss notice',
+        submitting: 'Submitting…', taskTitle: 'Memory tasks', offline: 'Tasks are unavailable. Submission is paused until the next refresh.', supplement: 'Additional details', submitText: 'Submit details', stale: 'This task changed or closed. Check the latest state.', taskError: 'Submission could not be confirmed. Check the latest tasks before retrying.', dismiss: 'Dismiss notice', countdown: 'Hides in {n}s',
       },
     };
     const css = `
@@ -178,24 +178,47 @@ window.__ModuleLoader__.load({
       .dsh-memory-tasks button[data-pending]{opacity:1;cursor:progress}
       @media(pointer:coarse){.dsh-memory-tasks textarea{font-size:16px}.dsh-memory-tasks button{min-height:44px}}
     `;
-    function TaskCard({ card, busy, pendingKey, submit, t }) {
+    function TaskCard({ card, seconds, protect, busy, pendingKey, submit, t }) {
       const [text, setText] = useState('');
       const button = (label, value, key) => h('button', { type: 'button', key, disabled: busy || !value.trim(),
         'data-pending': pendingKey === key ? '' : undefined, onClick: () => submit(card, value, key) }, label);
       return h('article', null, h('p', { role: card.remainingMs != null ? 'status' : undefined }, card.text),
+        seconds > 0 && h('small', {role:'timer'}, t('countdown').replace('{n}', seconds)),
         !!card.options.length && h('div', { className: 'choices' }, card.options.map(o => button(o.label, o.value, `option:${o.value}`))),
         card.input && h('label', null, t('supplement'), h('textarea', { rows: 2, maxLength: 2048, value: text, disabled: busy,
-          onChange: e => setText(e.target.value), onKeyDown: e => e.stopPropagation() })),
+          onFocus: () => protect(card), onChange: e => { protect(card); setText(e.target.value); }, onKeyDown: e => e.stopPropagation() })),
         card.input && button(t('submitText'), text.trim(), 'input'),
         h('span', { role: 'status', hidden: !pendingKey }, pendingKey ? t('submitting') : ''));
     }
     function TaskDock({ sessionId, t }) {
       const [cards, setCards] = useState([]), [message, setMessage] = useState(''), [pending, setPending] = useState(null);
-      const [offline, setOffline] = useState(false), action = useRef(null);
+      const [offline, setOffline] = useState(false), action = useRef(null), protect = useRef(null);
+      const [, redraw] = useState(0), clocks = useRef(new Map());
+      const cardKey = c => JSON.stringify([c.id,c.version]);
       useEffect(() => {
         const url = `/api/auto-memory/tasks?sessionId=${encodeURIComponent(sessionId)}`;
         const base = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
         let read, write, timer, stopped = false, expiryTimers = [];
+        // Finite deadlines count down; Infinity protects a draft/submission, 0 is a tombstone.
+        const deadlines = clocks.current;
+        let tick, visible = [];
+        function updateClocks() {
+          clearTimeout(tick);
+          const now = performance.now(); let next = Infinity;
+          for (const card of visible) {
+            if (card.autoDismiss !== true) continue;
+            const k = cardKey(card), end = deadlines.get(k);
+            if (!end || end === Infinity) continue;
+            if (end <= now) deadlines.set(k,0);
+            else next = Math.min(next, (end-now)%1000 || 1000);
+          }
+          redraw(n=>n+1);
+          if (Number.isFinite(next)) tick = setTimeout(updateClocks,Math.ceil(next));
+        }
+        protect.current = card => {
+          const k = cardKey(card);
+          if (card.autoDismiss === true && deadlines.get(k) > 0) { deadlines.set(k,Infinity); updateClocks(); }
+        };
         function clearExpiry() { expiryTimers.forEach(clearTimeout); expiryTimers = []; }
         const readable = () => !stopped && !document.hidden;
         async function refresh() {
@@ -215,7 +238,9 @@ window.__ModuleLoader__.load({
             if (!Array.isArray(data) || !data.every(card => typeof card?.id === 'string' && Number.isSafeInteger(card.version) &&
                 typeof card.text === 'string' && Array.isArray(card.options) && card.options.every(o => typeof o?.label === 'string' && typeof o.value === 'string'))) throw new Error();
             if (!c.signal.aborted && !stopped) {
-              clearExpiry(); setCards(data); setOffline(false);
+              clearExpiry(); visible = data;
+              for (const card of data) if (card.autoDismiss === true && !deadlines.has(cardKey(card))) deadlines.set(cardKey(card),performance.now()+10000);
+              updateClocks(); setCards(data); setOffline(false);
               for (const card of data) if (Number.isFinite(card.remainingMs)) {
                 expiryTimers.push(setTimeout(() => setCards(prev => prev.filter(other => other.id !== card.id || other.version !== card.version)), card.remainingMs));
               }
@@ -226,8 +251,10 @@ window.__ModuleLoader__.load({
             if (read === c) { read = null; if (readable() && !write) timer = setTimeout(refresh, delay); }
           }
         }
-        action.current = async ({ id, version }, value, key) => {
-          if (write || stopped) return;
+        action.current = async (card, value, key) => {
+          const {id,version} = card;
+          if (write || stopped || (card.autoDismiss === true && deadlines.get(cardKey(card)) <= performance.now())) return;
+          protect.current(card);
           clearTimeout(timer); read?.abort(); read = null;
           const c = new AbortController(); write = c; setPending({ id, version, key }); setMessage('');
           const timeout = setTimeout(() => c.abort(), 30000);
@@ -241,12 +268,15 @@ window.__ModuleLoader__.load({
           finally { clearTimeout(timeout); write = null; if (!stopped) { setPending(null); setOffline(true); void refresh(); } }
         };
         void refresh(); document.addEventListener('visibilitychange', refresh);
-        return () => { stopped = true; clearExpiry(); clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
+        return () => { stopped = true; clearTimeout(tick); deadlines.clear(); protect.current=null; clearExpiry(); clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
       }, [sessionId]);
-      return cards.length || message ? h('section', { className: 'dsh-memory-tasks', 'aria-label': t('taskTitle') }, h('style', null, taskCss),
+      const now = performance.now();
+      const shown = cards.filter(c => c.autoDismiss !== true || clocks.current.get(cardKey(c)) > now);
+      return shown.length || message ? h('section', { className: 'dsh-memory-tasks', 'aria-label': t('taskTitle') }, h('style', null, taskCss),
         message && h('aside', null, h('p', { role: 'status' }, t(message)), h('button', { type: 'button', onClick: () => setMessage('') }, t('dismiss'))),
-        offline && !!cards.length && h('p', { role: 'status' }, t('offline')),
-        cards.map(card => h(TaskCard, { key: `${card.id}:${card.version}`, card, busy: !!pending || offline,
+        offline && !!shown.length && h('p', { role: 'status' }, t('offline')),
+        shown.map(card => h(TaskCard, { seconds: card.autoDismiss === true && Number.isFinite(clocks.current.get(cardKey(card))) ? Math.ceil((clocks.current.get(cardKey(card))-now)/1000) : null,
+          protect: c=>protect.current?.(c), key: `${card.id}:${card.version}`, card, busy: !!pending || offline,
           pendingKey: pending?.id === card.id && pending.version === card.version ? pending.key : null, submit: (...args) => action.current?.(...args), t }))) : null;
     }
     function Page({ t, call }) {

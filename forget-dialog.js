@@ -71,6 +71,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
           // A pending question supplies no conversational hint to unrelated chat.
           delete turn.hint;
           const form = taskForm(fields), next = {until:now()+ttlMs};
+          if (fields.intent === 'maintain' || (fields.phase === 'action' && fields.choices.includes('maintain'))) form.autoDismiss = true;
           const values = form.options.map(o=>o.value);
           tasks.set(session,next);
           let published = false, claimed = false;

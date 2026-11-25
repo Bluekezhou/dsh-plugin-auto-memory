@@ -5,7 +5,7 @@ import { installTaskWeb } from './task-web.js';
 
 const path = '/api/auto-memory/tasks';
 const action = { sessionId: 'embed', id: 'task', version: 2, value: 'keep' };
-const card = { id: 'task', version: 2, text: 'Apply?', input: true, options: [{ label: 'Keep', value: 'keep' }] };
+const card = { id: 'task', version: 2, text: 'Apply?', autoDismiss: true, input: true, options: [{ label: 'Keep', value: 'keep' }] };
 async function fixture(t) {
   let route, closed = false, done = false;
   const calls = [];

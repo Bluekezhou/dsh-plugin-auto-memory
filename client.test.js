@@ -137,17 +137,19 @@ test('test transport strips extra fields and rejects malformed or untrusted diag
 });
 // Drive the registered dock, not a router/global selector. A key change is a React
 // unmount; the effect's disposer must invalidate any outstanding result.
-function taskFixture(fetch) {
-  let module, Dock, states, cursor, setup, cleanup, timer = 0;
+function taskFixture(fetch, realTime=false, language='zh') {
+  let module, Dock, states, cursor, setup, cleanup, timer = 0, words;
   const listeners = new Set(), timers = new Set();
   vm.runInNewContext(src, { window: { __ModuleLoader__: { load: m => module = m } }, fetch, AbortController,
-    document: { hidden:false, addEventListener: (_,f) => listeners.add(f), removeEventListener: (_,f) => listeners.delete(f) },
-    setTimeout: () => { timers.add(++timer); return timer; }, clearTimeout: n => timers.delete(n) });
+    performance, document: { hidden:false, addEventListener: (_,f) => listeners.add(f), removeEventListener: (_,f) => listeners.delete(f) },
+    setTimeout: (fn,ms) => {
+       const n = realTime ? setTimeout(()=>{timers.delete(n);fn();},ms) : ++timer; timers.add(n); return n;
+     }, clearTimeout: n => {timers.delete(n); if(realTime) clearTimeout(n);} });
   const react = { createElement: (type, props, ...children) => ({type,props:props || {},children:children.flat(Infinity)}),
     useState(initial) { const index = cursor++, local = states; if (!(index in local)) local[index] = initial;
       return [local[index], value => { local[index] = typeof value === 'function' ? value(local[index]) : value; }]; },
     useRef(initial) { return react.useState({ current:initial })[0]; }, useEffect(fn) { setup = fn; } };
-  module.factory(() => react).apply({ effect() {}, locale:{bind:()=>k=>k}, slots:{inject:(n,f)=>{if(n==='conversation.input.dock') f();},register:(opts,fn)=>{Dock=fn;}} });
+  module.factory(() => react).apply({ effect:fn=>fn(), locale:{register:(_,dict)=>words=dict,bind:()=>k=>k==='countdown'?words[language][k]:k}, slots:{inject:(n,f)=>{if(n==='conversation.input.dock') f();},register:(opts,fn)=>{Dock=fn;}} });
   const legacy = { useProjection() { throw Error('legacy notice read'); } };
   assert.equal(Dock(legacy), null);
   const mounted = Dock({...legacy,sessionId:'embed:B'}); assert.equal(mounted.props.key,'embed:B');
@@ -226,4 +228,30 @@ test('a previously disabled tagging switch stays off until explicitly enabled', 
   await submit(tag()); assert.equal(posts.length, 0);
   toggle.props.onChange({ target: { checked: true } }); await submit(tag());
   assert.deepEqual(posts, [{ stage: 'TAG', mode: 'follow' }]);
+});
+
+// Exercise the real dock scheduler and its 4-second polling against a monotonic wall clock.
+test('ten seconds from first display: polls do not reset, timeout is local, new version is actionable', async t=>{
+  const row={id:'timed',version:1,text:'Question',autoDismiss:true,options:[{label:'Yes',value:'yes'}]};
+  let cards=[row],gets=0;const posts=[];
+  const dock=taskFixture(async(_,opts)=>{
+    if(opts.method==='POST'){posts.push(JSON.parse(opts.body));cards=[];return {ok:true};}
+    gets++;return {ok:true,json:async()=>cards.map(c=>({...c}))};
+  },true,'en');t.after(dock.close);
+  await flush();const label=()=>nodes(dock.drawCard(),'small')[0]?.children[0];
+  assert.equal(label(),'Hides in 10s');
+  await new Promise(r=>setTimeout(r,5200));assert.ok(gets>=2);assert.match(label(),/^Hides in [1-5]s$/);
+  await new Promise(r=>setTimeout(r,5000));assert.equal(dock.draw(),null);assert.deepEqual(posts,[]);
+  await [...dock.listeners][0]();assert.equal(dock.draw(),null);
+  cards=[{...row,version:2}];await [...dock.listeners][0]();assert.equal(label(),'Hides in 10s');
+  await nodes(dock.drawCard(),'button')[0].props.onClick();assert.deepEqual(posts,[{sessionId:'embed:B',id:'timed',version:2,value:'yes'}]);
+});
+test('focused draft survives the deadline and polls; unmarked cards get no countdown',async t=>{
+  let card={id:'form',version:1,input:true,text:'Details',options:[],autoDismiss:'true'};
+  const dock=taskFixture(async()=>({ok:true,json:async()=>[card]}),true);t.after(dock.close);
+  await flush();assert.equal(nodes(dock.drawCard(),'small').length,0);
+  card={...card,version:2,autoDismiss:true};await [...dock.listeners][0]();
+  assert.equal(nodes(dock.drawCard(),'small')[0].children[0],'10 秒后自动隐藏');
+  const input=nodes(dock.drawCard(),'textarea')[0];input.props.onFocus();input.props.onChange({target:{value:'unfinished'}});
+  await new Promise(r=>setTimeout(r,10100));assert.equal(nodes(dock.drawCard(),'textarea')[0].props.value,'unfinished');assert.equal(nodes(dock.drawCard(),'small').length,0);
 });

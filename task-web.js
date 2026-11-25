@@ -31,8 +31,8 @@ async function readAction(req) {
       !a.value.trim() || a.value.length > 2048 || Object.keys(a).length !== 4) throw new HttpError(400);
   return a;
 }
-function publicCard({ id, version, text, options, input }) {
-  return { id, version, text, options: options.map(({ label, value }) => ({ label, value })), ...(input === true && { input }) };
+function publicCard({ id, version, text, options, input, autoDismiss }) {
+  return { id, version, text, options: options.map(({ label, value }) => ({ label, value })), ...(input === true && { input }), ...(autoDismiss === true && { autoDismiss }) };
 }
 export function installTaskWeb(ctx, tasks) {
   return ctx.inject(['webServer', 'connection'], scope => scope.effect(() => scope.webServer.register({

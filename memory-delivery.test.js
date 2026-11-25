@@ -8,6 +8,12 @@ test('only cancelled web receipts disappear after four seconds',async t=>{
  setTime(4000);assert.deepEqual(tasks.list(s.id).map(c=>c.text),['已保存']);
 });
 const form={text:'此约定要应用到哪个范围？',options:[{label:'系统',value:'system'}]};
+test('only explicitly marked interactive Web pages request idle dismissal',async t=>{
+ const {s,tasks}=setup(t); tasks.observe(s,'m','web');
+ await tasks.publish(s,'m',form,()=>true); assert.equal(tasks.list(s.id)[0].autoDismiss,undefined);
+ await tasks.publish(s,'m',{...form,autoDismiss:true},()=>true); assert.equal(tasks.list(s.id)[0].autoDismiss,true);
+ await tasks.deliver(s,'m','已保存'); assert.equal(tasks.list(s.id)[0].autoDismiss,undefined);
+});
 test('web controls update the same task without entering the agent; no cross-session or stale writes',async t=>{const {s,tasks}=setup(t);tasks.observe(s,'original','web');let n=0;await tasks.publish(s,'original',form,async v=>{assert.equal(v,'system');n++;await tasks.deliver(s,'original','已保存');return true});
  const [card]=tasks.list(s.id);assert.equal(tasks.list('other').length,0);for(const [sid,version,value] of [['other',card.version,'system'],[s.id,0,'system'],[s.id,card.version,'anything']])assert.equal(await tasks.act(sid,card.id,version,value,'web'),false);
  assert.deepEqual(await Promise.all([tasks.act(s.id,card.id,card.version,'system','web'),tasks.act(s.id,card.id,card.version,'system','web')]),[true,false]);assert.equal(n,1);const [done]=tasks.list(s.id);assert.equal(done.id,card.id);assert.equal(done.text,'已保存');assert.deepEqual(done.options,[]);
