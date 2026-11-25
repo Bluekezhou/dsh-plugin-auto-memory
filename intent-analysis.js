@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isJevDiagnosticLabel } from './jev.js';
 
+import { isInvalidCheck } from './memory-worker.js';
+
 // The only journal writer for intent events. Never spread caller data into a record.
 export const PREFIX = '[memory-intent] ';
 export const POLICY = 'intent-v2';
@@ -29,6 +31,11 @@ const numeric = { count: 1000000, elapsedMs: 86400000 };
 const isRef = s => typeof s === 'string' && s.length === 24 && /^[0-9a-f]+$/.test(s);
 const failures = ['timeout','aborted','http','network','invalid_response','configuration','unknown'];
 const diagnosticEvent = r => r.stage === 'route' && r.outcome === 'classified' && r.action === 'unavailable';
+const extractionEvent = r => r.stage === 'maintain' && r.outcome === 'failed' && r.reason === 'model-invalid';
+function validExtraction(d) {
+  return plain(d) && Object.keys(d).length === 3 && ['round','action','check'].every(k => Object.hasOwn(d,k)) &&
+    whole(d.round,8) && ['list','read','save','update','skip','clarify','unknown'].includes(d.action) && isInvalidCheck(d.check);
+}
 function validDiagnostic(d) {
   return plain(d) && failures.includes(d.failure) && Object.keys(d).every(k => {
     if (k === 'failure') return true;
@@ -50,6 +57,7 @@ export function validRecord(r) {
   return Object.keys(r).every(k => {
     if (['v','policy','stage','outcome','ref'].includes(k)) return true;
     if (k === 'root') return isRef(r.root);
+    if (k === 'extraction') return v2 && extractionEvent(r) && validExtraction(r.extraction);
     if (k === 'diagnostic') return v2 && diagnosticEvent(r) && validDiagnostic(r.diagnostic);
     if (Object.hasOwn(enums, k)) return enums[k].includes(r[k]);
     if (Object.hasOwn(numeric, k)) return whole(r[k], numeric[k]);
@@ -91,6 +99,10 @@ export function createIntentAnalysis(ctx) {
       if (stage === 'route' && outcome === 'classified' && validScores(input.scores, SCORE_KEYS) && validScores(input.scopeScores, SCOPE_KEYS)) {
         r.scores = Object.fromEntries(SCORE_KEYS.map(k => [k, input.scores[k]]));
         r.scopeScores = Object.fromEntries(SCOPE_KEYS.map(k => [k, input.scopeScores[k]]));
+      }
+      if (extractionEvent(r) && validExtraction(input.extraction)) {
+        const {round,action,check} = input.extraction;
+        r.extraction = {round,action,check};
       }
       if (diagnosticEvent(r) && validDiagnostic(input.diagnostic)) {
         // Copy known primitive fields only; never invoke caller-supplied serializers.

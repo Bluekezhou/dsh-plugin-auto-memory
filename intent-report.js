@@ -52,7 +52,7 @@ export async function intentReport(input) {
   const stats = { currentPolicy: POLICY, records: 0, events: 0, invalidRecords: 0, oversizedLinesSkipped: 0,
     byStage: obj(), byOutcome: obj(), byAction: obj(), byReason: obj(), byScope: obj(), byScopeSource:obj(), byPath: obj(), byPolicy:obj(),
     scoreBins: 'index 0..9: [0,.1), ... [.9,1]',
-    byJevFailure: obj(), byJevHttpStatus: obj(), candidates: obj(), latency: obj(), feedback: null };
+    byExtractionCheck: obj(), byJevFailure: obj(), byJevHttpStatus: obj(), candidates: obj(), latency: obj(), feedback: null };
   const latency = new Map(), roots = new Map(); let untrackedEvents = 0;
   function consume(line) {
     const at = line.indexOf(PREFIX); if (at < 0) return;
@@ -67,6 +67,7 @@ export async function intentReport(input) {
     stats.records++; stats.events += n; cohort.records++; cohort.events += n;
     inc(stats.byStage, r.stage, n); inc(stats.byOutcome, pair, n);
     for (const [field, key] of [['action','byAction'],['reason','byReason'],['scope','byScope'],['scopeSource','byScopeSource'],['path','byPath']]) if (r[field]) inc(stats[key], r[field], n);
+    if (r.extraction) inc(stats.byExtractionCheck, r.extraction.check, n);
     if (r.diagnostic) {
       inc(stats.byJevFailure, r.diagnostic.failure);
       if (r.diagnostic.httpStatus !== undefined) inc(stats.byJevHttpStatus, r.diagnostic.httpStatus);

@@ -4,9 +4,11 @@ import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';import {join,dirname} from 'node:path';import {DatabaseSync} from 'node:sqlite';
 import {createSidecar} from './sidecar.js';
 import {createEvidenceCollector} from './evidence.js';
+import {createIntentAnalysis,PREFIX,validRecord} from './intent-analysis.js';
+import {intentReport} from './intent-report.js';
 import {scopeKeys} from './scopes.js';
 
-function fixture(t, actions){
+function fixture(t, actions, onAnalysis){
  const root=mkdtempSync(join(tmpdir(),'dsh-memory-sidecar-')),cwd=join(root,'work');mkdirSync(cwd);const old=process.env.DSH_PROFILE_DIR;process.env.DSH_PROFILE_DIR=root;
  t.after(()=>{if(old===undefined)delete process.env.DSH_PROFILE_DIR;else process.env.DSH_PROFILE_DIR=old;assert.equal(dirname(root),tmpdir());rmSync(root,{recursive:true,force:true})});
  const cards=[],notices=[],calls=[],tagged=[],evidence=createEvidenceCollector();const session={id:'session-test',header:{cwd},isOwnSeq:()=>true};
@@ -15,7 +17,7 @@ function fixture(t, actions){
   const services={feishuInboundReceipts:{channelOf:(_s,id)=>id==='user-2'?binding:'web'},agents:new Map([[session.id,agent]]),llm:{async *stream(r){calls.push(r);assert.equal(r.provider,route.provider);assert.equal(r.model,route.model);const a=actions.shift();assert.ok(a);yield {type:'text-delta',text:typeof a==='string'?a:JSON.stringify(a)};yield {type:'finish',reason:{kind:'stop'}}}}};
  const project=scopeKeys(session).project,db=new DatabaseSync(join(root,'fixture.sqlite'));t.after(()=>db.close());
  const taskUI=async(s,id,form,answer)=>{assert.equal(s,session);cards.push({id,...form,answer});};
-  const run=createSidecar({taskUI,ctx:{get:k=>services[k]},evidenceFor:opts=>{assert.equal(opts.files,false);return evidence.buildEvidence(opts)},store:(key,write,fn)=>{if(key!==project){assert.equal(write,false);return;}return fn(db)},signal:new AbortController().signal,deliver:async(s,id,text)=>{assert.equal(s,session);notices.push({id,text})}});
+  const run=createSidecar({taskUI,onAnalysis,ctx:{get:k=>services[k]},evidenceFor:opts=>{assert.equal(opts.files,false);return evidence.buildEvidence(opts)},store:(key,write,fn)=>{if(key!==project){assert.equal(write,false);return;}return fn(db)},signal:new AbortController().signal,deliver:async(s,id,text)=>{assert.equal(s,session);notices.push({id,text})}});
  const prepare=(seq,text,resume=false)=>{latest=seq;const e={type:'user/message',surfaceOp:'append',seq,data:{role:'user',id:'user-'+seq,source:{kind:'user'},content:[{type:'text',text}]}};evidence.observeEvidence(session,e);const snapshot=evidence.captureEvidence({session,trigger:e});return ()=>resume?run.resume(session,e,text,project):run(session,e,text,project,{action:'maintain',scope:'project',scopeSource:'default',classified:true,evidence:snapshot,isCurrent:()=>latest===seq});};
  const assistant=(seq,text)=>evidence.observeEvidence(session,{type:'assistant/message',surfaceOp:'append',seq,data:{message:{role:'assistant',id:'answer-'+seq,source:{kind:'model'},content:[{type:'text',text}]}}});
  const user=(...args)=>prepare(...args)();
@@ -37,6 +39,18 @@ test('original codename request persists on the session route, and protocol erro
  const db=h.db();try{assert.deepEqual(db.prepare('select text from notes').all().map(r=>r.text),[fact]);}finally{db.close()}
 });
 const proposal=(id,text)=>[{action:'list'},{action:'read',id},{action:'save',text,tags:['约定'],sources:[{id,quote:text}]}];
+test('invalid quote reaches one correlated failure event and report without raw evidence',async t=>{
+  const lines=[],log=createIntentAnalysis({logger:{info:s=>lines.push(s)}});
+  const fact='项目约定使用青杉。',actions=proposal('e1',fact);
+  actions[2].sources[0].quote='不在原文的引文';
+  const h=fixture(t,actions,log);await h.user(2,'请记住：'+fact);
+  const [start,fail]=lines.map(s=>JSON.parse(s.slice(PREFIX.length)));
+  assert.equal(lines.length,2);assert.equal(start.ref,fail.ref);assert.equal(fail.reason,'model-invalid');
+  assert.deepEqual(fail.extraction,{round:3,action:'save',check:'quote-not-found'});assert.ok(validRecord(fail));
+  for(const bad of [{check:fact},{round:9},{action:fact},{extra:fact}])assert.equal(validRecord({...fail,extraction:{...fail.extraction,...bad}}),false);
+  assert.doesNotMatch(lines.join(''),/青杉|不在原文|user-2/);assert.match(h.notices[0].text,/（invalid）/);assert.deepEqual(notes(h),[]);
+  const report=await intentReport([lines.join('\n')]);assert.equal(report.byExtractionCheck['quote-not-found'],1);
+});
 const clarify={action:'clarify',question:'哪条是需要保留的约定？'};
 function notes(h) {const db=h.db();try{return db.prepare("select 1 from sqlite_master where name='curated_versions'").get()?db.prepare('select * from curated_versions').all():[];}finally{db.close()}}
 

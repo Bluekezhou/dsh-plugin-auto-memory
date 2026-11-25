@@ -73,6 +73,10 @@ journalctl --user -u dsh.service --since '24 hours ago' -o cat --no-pager | node
 
 使用 systemd journal 的主机可运行 `journalctl --since today -o cat -g '\[memory-intent\]'`。分类失败仍保留 `reason`；新版 `diagnostic.failure` 区分 `timeout`（本地期限耗尽）、`aborted`（调用方取消）、`http`（见 `httpStatus`）、`network`（没有可用 HTTP 响应）、`invalid_response`、`configuration` 和 `unknown`。`model`、`host` 来自该次调用的配置，仅记录安全标识；不会输出密钥、完整 URL、正文或原始异常。`timeoutMs` 是配置的期限，`elapsedMs` 是实际耗时，耗时接近期限不等于确认超时。旧记录无法反推具体故障。将上述命令的输出传给 `node intent-report.js` 可查看 `byJevFailure` 和 `byJevHttpStatus` 汇总。
 
+### 定位提取回执中的 `invalid`
+
+如果宿主日志进入用户级 systemd journal，可用 `journalctl --user --since today -o cat -g '"extraction":'` 找到具体拒绝事件；再按该事件的 `ref` 查同一次请求的分类与维护记录。若不是 systemd 启动，请在宿主日志中搜索 `[memory-intent]`。例如 `"extraction":{"round":3,"action":"save","check":"quote-not-found"}` 表示第 3 轮保存时引文不是已读来源中的连续原文。`source-not-read` 是引用未读取来源，`read-not-listed` 是读取目录外编号，`update-target-mismatch` 是更新目标或版本不匹配。轮次从 1 开始，0 表示模型调用前的输入检查。汇总报告的 `byExtractionCheck` 按拒绝原因计数。保留原回执和失败事件，不记录逐轮模型对话、原文、引文或来源编号；旧日志不能补出这些诊断。
+
 ## 试用与验证
 
 在会话 A 说「记住这个项目的约定：本仓库的锁文件由 pnpm 维护。」收到已保存回执后，在同一创建目录新开会话 B 问「新同事装开发环境时该选哪套工具？」不必引用 A。是否命中取决于写入结果和 JEV 对该问题的相关性评分。

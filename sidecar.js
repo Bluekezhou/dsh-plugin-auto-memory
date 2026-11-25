@@ -41,8 +41,8 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
     const alive=()=>!signal.aborted && !control.signal.aborted && agent && agentOf(session)===agent && agent.session===session &&
       !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id) && (ticket ? pending.get(session)===ticket && ticket.until>Date.now() && channel(session,replyId,input)===origin : (!hint.isCurrent || hint.isCurrent())) && scopeKeys(session)?.[scope]===key && scopeKeys(session)?.project===projectKey;
     if(!alive())return true;
-    const analysis=(outcome,reason)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason})});}catch{/* optional */}};
-    const receipt=async(text,outcome='failed',reason,options)=>{if(!alive())return false;analysis(outcome,reason);try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
+    const analysis=(outcome,reason,extraction)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(extraction && {extraction})});}catch{/* optional */}};
+    const receipt=async(text,outcome='failed',reason,options,extraction)=>{if(!alive())return false;analysis(outcome,reason,extraction);try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
     if(!isSafe(input)){await receipt('未保存：这条记忆请求未通过内容筛查。','failed','policy-blocked');return true;}
     if(busy.has(session)||busy.size>=4){await receipt('未启动新的记忆任务：已有任务正在处理，请稍后重试。','failed','policy-blocked');return true;}
     pending.delete(session);busy.set(session,control);
@@ -114,7 +114,8 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         if(!alive())return;
         const known=store(key,false,db=>listCurated(db))??[];
         taskSignal.throwIfAborted();analysis('inspecting');
-        const result=await worker({text:input,evidence,known,options:{provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive}});
+        let extraction;
+        const result=await worker({text:input,evidence,known,options:{provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;}}});
         taskSignal.throwIfAborted();if(!alive())return;
         if(result && (Object.hasOwn(result,'scope') || Object.hasOwn(result,'scopeSource')))throw Error();
         if(result?.action==='clarify' && isSafe(result.question) && isEvidenceText('assistant',result.question) && result.question.length<=240){await choose(result.question);return;}
@@ -123,7 +124,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
           const reason=result?.action==='skip' && ['duplicate','no-evidence','non-durable'].includes(result.reason)?result.reason:null;
           if(reason){await receipt({duplicate:'记忆 Agent 判断已有相同内容，本次未新增。','non-durable':'未保存：这不是需要长期保留的约定。','no-evidence':'未保存：没有取得足够的可核对材料。'}[reason],'skipped',reason);return true;}
           const code=diagnostics.has(result?.reason)?result.reason:'invalid';ctx.logger?.warn(`Memory extraction failed: ${code}`);
-          await receipt(`未保存：${diagnostics.get(code)}（${code}）。`,'failed',['transport','timeout','unavailable'].includes(code)?'model-unavailable':'model-invalid');return true;
+          await receipt(`未保存：${diagnostics.get(code)}（${code}）。`,'failed',['transport','timeout','unavailable'].includes(code)?'model-unavailable':'model-invalid',undefined,code==='invalid'?extraction:undefined);return true;
         }
         if(!Array.isArray(result.sources)||!result.sources.length||result.sources.length>4||!isSafe(result.text)||!isEvidenceText('assistant',result.text))throw Error();
         const sources=[];
