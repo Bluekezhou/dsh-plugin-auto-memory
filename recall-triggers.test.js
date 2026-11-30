@@ -39,13 +39,13 @@ test('automatic recall follows committed visible phases, not steps, unrelated wr
 test('only ambiguous admitted text gets up to three visible/supplied safe topics', () => {
   const { todo, next, send, t, s } = fixture();
   todo(item('依赖迁移'));
-  assert.equal(next('下一步？', ['private', 'API Key', '测试', '测试', '命名', '构建']), '下一步？\n相关主题：依赖迁移；测试；命名');
+  assert.equal(next('下一步？', ['private', 'api_key=demo', '测试', '测试', '命名', '构建']), '下一步？\n相关主题：依赖迁移；测试；命名');
   assert.equal(next(), undefined, 'same decision does not produce a second phase lookup');
   assert.equal(next('怎么配置数据库的备份周期？', ['测试']), '怎么配置数据库的备份周期？');
   send('turn/start', { turn: 2 });
   assert.equal(next(), undefined);
   assert.equal(next('Continue'), 'Continue\n相关主题：依赖迁移；数据库');
-  assert.equal(next('怎么查看 API Key'), undefined);
+  assert.equal(next('把 API_KEY=sk-demo 填进去'), undefined);
   assert.equal(t.select(session(), { userQuery: '继续' }), '继续');
   t.forget(s); assert.equal(next('继续'), '继续');
 });
@@ -56,7 +56,7 @@ test('ambiguous follow-up without any todo uses only literal prior human topic l
   assert.equal(next('按之前的方案来'), '按之前的方案来\n相关主题：SQLite；迁移');
   next('怎么配置飞书权限菜单？');
   assert.equal(next('那这个要怎么配？'),'那这个要怎么配？\n相关主题：飞书；权限；菜单');
-  assert.equal(next('这个项目的 API key 用于部署'), undefined);
+  assert.equal(next('这个项目的 api_key=demo123 用于部署'), undefined);
   assert.equal(next('继续'), '继续');
 });
 
@@ -66,7 +66,7 @@ test('reject unsupported sources, inherited envelopes, malformed scopes and sens
   send('tool/result', { todos: [item('工具输出')] });
   for (const extra of [{ seq: 0 }, { sourceEventSeqs: [1] }, { surfaceOp: 'append' }]) send('todo/write', { todos: [item('伪造')] }, extra);
   assert.equal(next(), undefined);
-  todo(item('密码迁移'), item('保密分类'), item('safe task', 'completed'));
+  todo(item('token=abc 迁移'), item('保密分类'), item('safe task', 'completed'));
   assert.equal(next(), undefined);
   for (const s of [session('relative'), session('/workspace', { origin: 'subagent' }), session('/workspace', { delegationDepth: 1 })]) {
     t.observe(s, { type: 'plan/mode', data: { active: true }, seq: 8 });
@@ -105,7 +105,7 @@ test('explicit lookup rejects routing knobs, standalone/subagent calls, invalid 
   for (const field of ['session', 'sessionId', 'scope', 'cwd', 'path', 'excludeIds', 'signal']) {
     await assert.rejects(d.execute({ query: '主题', [field]: '/elsewhere' }, exec));
   }
-  for (const query of ['', null, 'API key', 'r '.repeat(1100)]) await assert.rejects(d.execute({ query }, exec));
+  for (const query of ['', null, 'API_KEY=demo', 'r '.repeat(1100)]) await assert.rejects(d.execute({ query }, exec));
   for (const agent of [undefined, { session: session('/a', { origin: 'subagent' }) }]) {
     assert.equal(when({ agent }), false);
     await assert.rejects(d.execute({ query: '主题' }, { ...exec, agent }));

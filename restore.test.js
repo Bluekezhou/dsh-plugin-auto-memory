@@ -30,7 +30,7 @@ const receipts = s => s.log.filter(e=>e.data.source?.form==='restore');
 
 test('latest checkpoint is read after routing, even in an empty continuation/retry; commit once per epoch across reload',async()=>{
   const s=fresh(),ctx=host(); let reads=0;
-  await installRestore(ctx,session=>{assert.equal(session,s);++reads;return [row,{...row,text:'secret'}];});
+  await installRestore(ctx,session=>{assert.equal(session,s);++reads;return [row,{...row,text:'secret=abc123'}];});
   assert.equal(await request(ctx.listener,s),config); assert.equal(reads,0);
   assert.equal(await request(ctx.listener,s,async()=>{compact(s);return config;}),config);
   const [first]=receipts(s); assert.equal(first.surfaceOp,'append'); assert.equal(first.data.source.kind,'auto-memory');

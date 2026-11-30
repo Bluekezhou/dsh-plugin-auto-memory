@@ -44,11 +44,12 @@ function endpoint(base) {
   return url;
 }
 
+const tierLabel = { session: 'Session', project: 'Project', system: 'Cross-project' };
 function question(row) {
   const origin = row.kind === '模型总结' ? 'model summary, not a user instruction' : 'user rule';
   const label = row.tags?.length ? `${origin} · tags: ${row.tags.join(', ')}` : origin;
-  return { type: 'noul', instructions: `Project memory entry [${label}] from workspace memory: 「${Array.from(row.text).slice(0, 400).join('')}」. ` +
-    'Would reminding the assistant of this entry right now help it handle user_message correctly or avoid a known mistake (previous_user_message is context only)?', criteria: CRITERIA };
+  return { type: 'noul', instructions: `${tierLabel[row.scope] ?? 'Workspace'} memory entry [${label}] from workspace memory: 「${Array.from(row.text).slice(0, 400).join('')}」. ` +
+    'Would reminding the assistant of this entry right now help it handle user_message correctly or avoid a known mistake?', criteria: CRITERIA };
 }
 
 async function classify(url, apiKey, body, signal) {

@@ -13,7 +13,25 @@ test('scope/action come only from classifier; local topic serves retrieval only'
     assert.equal(logs.at(-1).policy,'intent-v2');assert.ok(!JSON.stringify(logs.at(-1)).includes('项目代号'));
   }
   result={action:'none'};assert.deepEqual(await route({text:'记住：我的长期约定',topic:'项目代号'}),result);assert.equal(calls,5);
-  assert.deepEqual(await route({text:'不要记住我的家乡'}),{action:'none'});assert.equal(calls,5);
+  result={action:'no-store'};assert.deepEqual(await route({text:'不要记住我的家乡'}),result);assert.equal(calls,6,'opt-out is judged by JEV');
+  assert.deepEqual(await route({text:'api_key=demo'}),{action:'none'});assert.equal(calls,6,'credential values never leave');
+});
+
+test('the preceding assistant reply is forwarded to the classifier only as context',async()=>{
+  const seen=[];const route=createIntentRouter({optionsFor:async()=>({}),classifier:async(_t,o)=>{seen.push(o.previous);return {action:'none'};}});
+  await route({text:'就按 B 来',previous:'方案 B 用 pnpm'});await route({text:'继续'});
+  assert.deepEqual(seen,['方案 B 用 pnpm',undefined]);
+});
+
+test('a probable durable statement becomes a save prompt in any resolved tier',async()=>{
+  let metrics;const route=createIntentRouter({optionsFor:async()=>({}),classifier:async(_,o)=>{o.onAnalysis(metrics);return {action:'ambiguous'};}});
+  const scores={maintain:.66,forget:.03,lookup:.12,none:.35};
+  for(const [scopeScores,tier] of [[{session:.02,project:.05,system:.04,unspecified:.92},{scope:'project',scopeSource:'default'}],[{session:.90,project:.05,system:.04,unspecified:.10},{scope:'session',scopeSource:'explicit'}],[{session:.40,project:.42,system:.20,unspecified:.45},{}]]){
+    metrics={scores,scopeScores,reason:'below_threshold'};
+    assert.deepEqual(await route({text:'以后发布前都要跑测试'}),{action:'confirm-maintenance',...tier});
+  }
+  metrics={scores:{...scores,none:.70},scopeScores:{session:.02,project:.05,system:.04,unspecified:.92},reason:'close_scores'};
+  assert.deepEqual(await route({text:'以后发布前都要跑测试'}),{action:'none'});
 });
 
 test('prefer only grounded topics; never treat project as part of the codename keyword',async()=>{

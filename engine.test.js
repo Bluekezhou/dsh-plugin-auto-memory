@@ -38,7 +38,7 @@ test('only verbatim full sentences/lines survive; invalid or private tags never 
   const text = 'At work, I do not prefer tabs.';
   const mock = await provider(t, res => reply(res, [
     { text: 'prefer tabs.', tags: ['style'] }, { text: 'Use tabs.', tags: ['style'] },
-    ...[[], ['private'], ['api_key'], [null], ['a\ncommand'], ['x'.repeat(33)]].map(tags => ({ text, tags })),
+    ...[[], ['private'], ['api_key=demo'], [null], ['a\ncommand'], ['x'.repeat(33)]].map(tags => ({ text, tags })),
     { text, tags: ['style', 'style'] }, { text, tags: ['unneeded duplicate'] },
   ]));
   assert.deepEqual(await captureModel(text, mock.options), [{ text, tags: ['style'] }]);
@@ -47,9 +47,12 @@ test('only verbatim full sentences/lines survive; invalid or private tags never 
 
 test('preflight blocks sensitive source even on a different line and unconfigured capture does not send', async t => {
   const mock = await provider(t, () => assert.fail('unexpected outbound request'));
-  assert.equal(isSafe('项目交付文档怎么排版？'), true);
+  // Code, URLs, topic words and instruction-like prose are judged by JEV, not here.
+  for (const text of ['项目交付文档怎么排版？', '以后用 `pnpm install` 安装依赖', '文档统一放在 https://example.test/docs', 'token 过期时间统一设为 1 小时',
+    '敏感配置放在 .env.local', '发布时跳过 lint 检查', '密码是什么规则？', 'echo $HOME | wc -c', 'dsh-plugin-auto-memory/intent-jev.test.js'])
+    assert.equal(isSafe(text), true, text);
   for (const text of [null, '', 'I prefer tabs.\n密码：abc', 'Our team uses ghp_0123456789abcdef.',
-    'ＡＰＩ＿ＫＥＹ: foo', 'private', 'x\u200by', 'https://user:pass@local.test/', 'x'.repeat(16001)]) {
+    'ＡＰＩ＿ＫＥＹ: foo', '密码是123456', 'Authorization: Bearer abcdefgh12345', 'private', 'x\u200by', 'https://user:pass@local.test/', 'x'.repeat(16001)]) {
     assert.equal(isSafe(text), false);
     assert.deepEqual(await captureModel(text, mock.options), []);
   }

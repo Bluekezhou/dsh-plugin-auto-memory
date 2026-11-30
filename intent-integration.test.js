@@ -13,13 +13,13 @@ test('one session routes natural requests, records anonymous decisions and requi
  const sample='以后这个项目就叫白桦，帮我留个记录。', note='这个项目的验收代号是白桦。';
  const reader=registerMemory({get:k=>services[k],on:(k,f)=>events[k]=f},async text=>{passive.push(text);return []},async rows=>rows,()=>({}),{
  analysisSink:line=>journal.push(line),deliver:async(s,id,text)=>notices.push(text),
- classifyIntent:async(text,{onAnalysis})=>{sent.push(text);const action=text===sample?'maintain':text.includes('哪个')?'lookup':text.includes('不用记了')?'forget':'none';onAnalysis({scores:{maintain:action==='maintain'?.95:.02,forget:action==='forget'?.96:.02,lookup:action==='lookup'?.97:.02,none:action==='none'?.98:.01},scopeScores:{session:.01,project:.01,system:.01,unspecified:.97},reason:'accepted',elapsedMs:4});return action==='none'?{action}:decision(action);},
+ classifyIntent:async(text,{onAnalysis})=>{sent.push(text);if(text.includes('不要记住')){onAnalysis({reason:'no_store',elapsedMs:3});return {action:'no-store'};}const action=text===sample?'maintain':text.includes('哪个')?'lookup':text.includes('不用记了')?'forget':'none';onAnalysis({scores:{maintain:action==='maintain'?.95:.02,forget:action==='forget'?.96:.02,lookup:action==='lookup'?.97:.02,none:action==='none'?.98:.01},scopeScores:{session:.01,project:.01,system:.01,unspecified:.97},reason:'accepted',elapsedMs:4});return action==='none'?{action}:decision(action);},
  worker:async({evidence})=>({action:'save',text:note,tags:['验收代号'],sources:[{id:'e1',quote:(await evidence.read('e1')).text}]})});
  async function say(text){await events['session/event'](session,{type:'user/message',surfaceOp:'append',seq:++seq,data:{role:'user',id:'private-'+seq,source:{kind:'user'},content:[{type:'text',text}]}})}
  const metas=['还有一个点，除特别提醒，一般记忆都是项目记忆，会话记忆和全局记忆需要特别说明','还没有更改记忆。你想查看已有条目，还是保存一条长期约定？请说明主题。','这个需要优化相关代码或任务提示词'];for(const meta of metas)await say(meta);
  assert.deepEqual(notices,[]);assert.deepEqual(sent,metas);assert.deepEqual(passive,[]);
  await say(sample);assert.equal(reader.listProject(session).total,1,notices.join(';'));
- const before=sent.length;await say('不要记住我的家乡。');assert.equal(reader.listProject(session).total,1);assert.equal(sent.length,before);
+ const before=sent.length;await say('不要记住我的家乡。');assert.equal(reader.listProject(session).total,1);assert.equal(sent.length,before+1,'JEV, not a local rule, judges the opt-out');
  const m={id:'no-store',role:'user',source:{kind:'user'},content:[{type:'text',text:'不要记住我的家乡。'}]};const initial={kind:'enter',messages:[m]};assert.equal(await events['agent/pre-step']({step:1,agent,messages:[m]},async()=>initial),initial);
  await say('现在这个项目用的是哪个验收代号？');assert.match(notices.at(-1),/白桦/);
  await say('这次演示先别提白桦。');assert.equal(reader.listProject(session).total,1);

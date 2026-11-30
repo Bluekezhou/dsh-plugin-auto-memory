@@ -232,6 +232,17 @@ export function createEvidenceCollector() {
       return Object.freeze({hasAssistant,latestAssistantSeq,list:()=>get().list(),read:id=>get().read(id)});
     },
     forgetEvidence: session => state.delete(session),
+    // The admitted assistant excerpt the human is replying to; an ineligible
+    // newer answer yields nothing instead of an older, unrelated one.
+    latestAssistant: (session, beforeSeq) => {
+      const rows = state.get(session)?.rows;
+      if (!rows || !Number.isSafeInteger(beforeSeq)) return;
+      for (let n = beforeSeq - 1; n >= Math.max(0, beforeSeq - WINDOW + 1); n--) {
+        const r = rows.get(n);
+        if (r?.assistantBoundary) return;
+        if (r?.kind === 'assistant') return r.text;
+      }
+    },
     clearEvidence: () => { state = new WeakMap(); },
   });
 }

@@ -8,6 +8,7 @@ export const PREFIX = '[memory-intent] ';
 export const POLICY = 'intent-v2';
 export const SCOPE_KEYS = Object.freeze(['session', 'project', 'system', 'unspecified']);
 export const SCORE_KEYS = Object.freeze(['maintain', 'forget', 'lookup', 'none']);
+export const GUARD_KEYS = Object.freeze(['private', 'no_store']);
 const OUTCOMES = {
   route: ['fast-path', 'filtered', 'classified', 'busy', 'interrupted'],
   classify: ['classified', 'failed', 'filtered'],
@@ -24,7 +25,7 @@ const ENUMS = {
 export const validPair = (stage, outcome) => typeof stage === 'string' && Object.hasOwn(OUTCOMES, stage) && OUTCOMES[stage].includes(outcome);
 const whole = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
 const plain = x => x !== null && typeof x === 'object' && !Array.isArray(x);
-const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify'], reason: [...ENUMS.reason, 'ambiguous_scope'],
+const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify', 'no-store'], reason: [...ENUMS.reason, 'ambiguous_scope', 'private', 'no_store'],
   intent: ['maintain', 'forget', 'lookup'], scope: SCOPE_KEYS, scopeSource: ['explicit', 'default', 'uncertain', 'confirmed'] };
 const validScores = (x, keys) => plain(x) && keys.every(k => Object.hasOwn(x, k) && Number.isFinite(x[k]) && x[k] >= 0 && x[k] <= 1);
 const numeric = { count: 1000000, elapsedMs: 86400000 };
@@ -61,7 +62,7 @@ export function validRecord(r) {
     if (k === 'diagnostic') return v2 && diagnosticEvent(r) && validDiagnostic(r.diagnostic);
     if (Object.hasOwn(enums, k)) return enums[k].includes(r[k]);
     if (Object.hasOwn(numeric, k)) return whole(r[k], numeric[k]);
-    const keys = k === 'scores' ? SCORE_KEYS : v2 && k === 'scopeScores' ? SCOPE_KEYS : null;
+    const keys = k === 'scores' ? SCORE_KEYS : v2 && k === 'scopeScores' ? SCOPE_KEYS : v2 && k === 'guardScores' && r.scores ? GUARD_KEYS : null;
     return keys !== null && validScores(r[k], keys) && Object.keys(r[k]).length === keys.length;
   });
 }
@@ -99,6 +100,7 @@ export function createIntentAnalysis(ctx) {
       if (stage === 'route' && outcome === 'classified' && validScores(input.scores, SCORE_KEYS) && validScores(input.scopeScores, SCOPE_KEYS)) {
         r.scores = Object.fromEntries(SCORE_KEYS.map(k => [k, input.scores[k]]));
         r.scopeScores = Object.fromEntries(SCOPE_KEYS.map(k => [k, input.scopeScores[k]]));
+        if (validScores(input.guardScores, GUARD_KEYS)) r.guardScores = Object.fromEntries(GUARD_KEYS.map(k => [k, input.guardScores[k]]));
       }
       if (extractionEvent(r) && validExtraction(input.extraction)) {
         const {round,action,check} = input.extraction;

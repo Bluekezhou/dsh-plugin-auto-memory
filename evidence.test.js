@@ -131,3 +131,15 @@ test('long Markdown answer offers bounded verbatim prose, omitting commands, fen
     collector.clearEvidence();collector.observeEvidence(session,assistant(3,sample));assert.equal(collector.captureEvidence({session,trigger:user(4,'记住规则')}).hasAssistant,false,sample);
   }
 });
+
+test('latestAssistant returns only the nearest admitted answer, never an older one behind a rejected answer', () => {
+  const c = createEvidenceCollector(), session = s();
+  for (const e of [user(1, '给我两个方案'), assistant(2, '方案 A 用 npm；方案 B 用 pnpm。'), user(3, '就按 B 来')]) c.observeEvidence(session, e);
+  assert.equal(c.latestAssistant(session, 3), '方案 A 用 npm；方案 B 用 pnpm。');
+  assert.equal(c.latestAssistant(session, 2), undefined);
+  c.observeEvidence(session, assistant(4, '运行 `rm -rf build && pnpm install` 即可。'));
+  assert.equal(c.latestAssistant(session, 5), undefined);
+  assert.equal(c.latestAssistant(s('/elsewhere'), 3), undefined);
+  assert.equal(c.latestAssistant(session, 'x'), undefined);
+  c.forgetEvidence(session); assert.equal(c.latestAssistant(session, 3), undefined);
+});

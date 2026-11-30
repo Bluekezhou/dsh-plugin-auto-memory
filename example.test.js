@@ -11,7 +11,7 @@ import { recallJev } from './jev.js';
 import { scopeKeys } from './scopes.js';
 import { saveCurrent } from './fixtures/unified-model.js';
 
-const dimensions=['maintain','forget','lookup','none','scope_session','scope_project','scope_system','scope_unspecified'];
+const dimensions=['maintain','forget','lookup','none','scope_session','scope_project','scope_system','scope_unspecified','guard_private','guard_no_store'];
 async function fixture(t,{apiKey='fixture'}={}) {
   const root=mkdtempSync(join(tmpdir(),'dsh-memory-wire-')), store=join(root,'auto-memory');
   for(const name of ['first','second'])mkdirSync(join(root,name));
@@ -44,7 +44,8 @@ async function fixture(t,{apiKey='fixture'}={}) {
   function rows(s,domain){const name=scopeKeys(s)[domain]+'.sqlite';if(!files().includes(name))return [];
     const db=new DatabaseSync(join(store,name),{readOnly:true});try{return db.prepare('SELECT text FROM notes ORDER BY id').all().map(r=>r.text);}finally{db.close();}}
   t.after(()=>assert.deepEqual(passive,[],'tagger must never run as a fallback'));
-  return {calls,workers,notices,reader,say,files,rows,a:session('writer','first'),b:session('sibling','first'),c:session('new-project','second')};
+  const reply=(s,text)=>hooks['session/event'](s,{type:'assistant/message',seq:++seq,surfaceOp:'append',data:{message:{id:'a'+seq,role:'assistant',source:{kind:'model'},content:[{type:'text',text}]}}});
+  return {calls,workers,notices,reader,say,reply,files,rows,a:session('writer','first'),b:session('sibling','first'),c:session('new-project','second')};
 }
 function checkTurn(batch,text){assert.equal(batch.length,1,'one classifier request per new human turn');const [req]=batch;
   assert.equal(req.method,'POST');assert.equal(req.path,'/v1/systemone');assert.deepEqual(Object.keys(req.questions).sort(),[...dimensions].sort());
@@ -79,4 +80,12 @@ test('ambiguous destination waits for same-session clarification without writing
   const reply='本次会话';await h.say(h.b,reply,{none:.98,scope_session:.97});assert.deepEqual(h.files(),[]);assert.deepEqual(h.workers,[]);
   assert.deepEqual(await h.say(h.a,reply),[],'an answer to the live scope prompt is not a new classification');
   assert.deepEqual(h.rows(h.a,'session'),[text]);assert.deepEqual(h.rows(h.a,'project'),[]);assert.deepEqual(h.rows(h.a,'system'),[]);
+});
+
+test('an implicit decision replying to the assistant reaches JEV with that reply as context',async t=>{
+  const h=await fixture(t),proposal='方案 A 用 npm；方案 B 用 pnpm。',text='就按 B 来，后面都这样';
+  await h.say(h.a,'依赖用哪个工具装？',{none:.97});await h.reply(h.a,proposal);
+  const [req]=await h.say(h.a,text,{maintain:.95,scope_unspecified:.95});
+  assert.deepEqual(req.state,{user_message:text,previous_assistant_message:proposal});
+  assert.deepEqual(h.workers,[text]);
 });

@@ -16,7 +16,6 @@ import {createRecallTriggers,registerQueryMemory} from './recall-triggers.js';
 import {installRestore} from './restore.js';
 import {createIntentRouter,lookupTerms} from './intent-route.js';
 import {createIntentAnalysis} from './intent-analysis.js';
-import {isNoStoreRequest} from './intent-jev.js';
 
 const source = 'auto-memory';
 
@@ -54,21 +53,16 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
   const analysis=createIntentAnalysis(sidecarOptions?.analysisSink?{logger:{info:sidecarOptions.analysisSink},effect:ctx.effect?.bind(ctx)}:ctx);
   const classify=createIntentRouter({optionsFor,signal:stop.signal,analysis,classifier:sidecarOptions?.classifyIntent});
   const forget=createForgetDialog({...createForgetStore(store),classify,onAnalysis:analysis,deliver,taskUI:sidecarOptions.taskUI,signal:stop.signal,
+    contextOf:(session,event)=>collector.latestAssistant(session,event.seq),
     channelOf:(session,event)=>ctx.get?.('feishuInboundReceipts')?.channelOf?.(session,event.data.id) ?? (humanText(event.data).startsWith('【来自飞书】')?null:'web'),
     eligible:session=>!stop.signal.aborted && ctx.get?.('agents')?.get(session.id)?.session===session && !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id)});
   const sidecar=createSidecar({ctx,deliver, evidenceFor:collector.buildEvidence, store, ensureReady,onAnalysis:analysis, ...sidecarOptions, signal:stop.signal});
   const noCapture=new WeakSet();
   ctx.on('session/event', async (session, event) => {
-    // Keep the opted-out input and the assistant/tool echoes that follow it
-    // out of the plugin's evidence ring, not just out of the notes table.
-    if(event?.type==='user/message' && event.surfaceOp==='append' && event.sourceEventSeqs===undefined && session?.isOwnSeq?.(event.seq) && humanText(event.data)){
-      if(isNoStoreRequest(humanText(event.data))){
-        noCapture.add(session);sidecarOptions.tasks?.clear(session);latest.set(session,event.seq);sidecar.clear?.(session);triggers.forget(session);collector.forgetEvidence(session);
-        if(forget)await forget(session,event,''); // invalidate prior confirmation without passing the text
-        return;
-      }
+    // A new human input reopens capture; if JEV later judges it a prospective
+    // opt-out, the evidence ring is dropped and the echoes that follow stay out.
+    if(event?.type==='user/message' && event.surfaceOp==='append' && event.sourceEventSeqs===undefined && session?.isOwnSeq?.(event.seq) && humanText(event.data))
       noCapture.delete(session);
-    }
     if(noCapture.has(session))return;
     if(!stop.signal.aborted)try{triggers.observe(session,event)}catch{/* malformed optional event */}
     if(sidecar && !stop.signal.aborted)try{collector.observeEvidence(session,event)}catch{/* optional evidence; never break the agent loop */}
@@ -98,6 +92,10 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
       await forget(session,event,text,async(result,origin)=>{
         const current=()=>!stop.signal.aborted && (origin?.fromTask || live()) && (!origin?.isCurrent || origin.isCurrent());
         if(!current())return;
+        if(result.action==='no-store'){
+          noCapture.add(session);sidecarOptions.tasks?.clear(session);sidecar.clear?.(session);triggers.forget(session);collector.forgetEvidence(session);
+          return;
+        }
         const scope=result.scope, scopeSource=result.scopeSource;
         if(!['session','project','system'].includes(scope) || !['default','explicit','confirmed'].includes(scopeSource) || (scopeSource==='default'&&scope!=='project'))return;
         const original=origin?.event??event, input=origin?.text??text, replyId=origin?.replyId??mid;
@@ -132,7 +130,8 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
       const admitted = new Set(decision.messages.filter(humanText).map(m => m.id));
       const users = payload.step===1 ? payload.messages.filter(m => humanText(m) && admitted.has(m.id)) : [];
       const session=payload.agent?.session;
-      if(!scopeKeys(session)?.project || users.some(m=>isNoStoreRequest(humanText(m))) || (!users.length && noCapture.has(session)))return decision;
+      // Once JEV judged the latest input a prospective opt-out, skip recall too.
+      if(!scopeKeys(session)?.project || noCapture.has(session))return decision;
       const query=triggers.select(session,{userQuery:users.length?users.map(humanText).join('\n'):undefined});
       if(!query)return decision;
       const hits=await reader.recall(session,query,{signal:payload.signal,excludeIds:users.map(m=>m.id)});

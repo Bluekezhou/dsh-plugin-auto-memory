@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import test from 'node:test';
-import {classifyMemoryIntent,intentTimeoutMs,isNoStoreRequest,mayNeedMemoryIntent} from './intent-jev.js';
+import {classifyMemoryIntent,intentTimeoutMs,mayNeedMemoryIntent} from './intent-jev.js';
 
 const ids=['maintain','forget','lookup','none'], scopes=['session','project','system','unspecified'];
 const axis=(labels,id,top=.95)=>Object.fromEntries(labels.map(k=>[k,k===id?top:.06]));
-const values=(a,s)=>({...a,...Object.fromEntries(Object.entries(s).map(([k,p])=>['scope_'+k,p]))});
+const guards=['private','no_store'], quiet={private:.03,no_store:.02};
+const values=(a,s,g=quiet)=>({...a,...Object.fromEntries(Object.entries(s).map(([k,p])=>['scope_'+k,p])),...Object.fromEntries(Object.entries(g).map(([k,p])=>['guard_'+k,p]))});
 const answers=v=>({answers:Object.fromEntries(Object.entries(v).map(([id,noul])=>[id,{type:'noul',noul}]))});
 async function endpoint(t,reply){
   const requests=[];
@@ -20,8 +21,8 @@ async function endpoint(t,reply){
   return {requests,options:{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:'fixture-only',model:'test-jev'}};
 }
 
-test('all eligible text, including code tasks, meta speech and unseen phrasing, gets one eight-question POST; no history or topic', async t=>{
-  const samples=[['以后报数都写成大写','maintain'],['刚才那条不算了','forget'],['代号？','lookup'],['继续','none'],['打开项目日志','none'],['如果我说忘掉白桦，你会删吗？','none'],['另起一行\n这是普通消息','none'],['“记住这句话”','none'],['这个需要优化相关代码或任务提示词','none'],['甲'.repeat(2100),'none']];
+test('all eligible text, including code, URLs, privacy words, opt-outs and unseen phrasing, gets one ten-question POST; no history or topic', async t=>{
+  const samples=[['以后报数都写成大写','maintain'],['以后用 `pnpm install`，文档见 https://example.test/x','maintain'],['请记住我的私密约定','maintain'],['不要记住我的家乡','none'],['刚才那条不算了','forget'],['代号？','lookup'],['继续','none'],['打开项目日志','none'],['如果我说忘掉白桦，你会删吗？','none'],['另起一行\n这是普通消息','none'],['“记住这句话”','none'],['这个需要优化相关代码或任务提示词','none'],['甲'.repeat(2100),'none']];
   const ss=axis(scopes,'unspecified');let aa;
   const {requests,options}=await endpoint(t,(_b,res)=>res.end(JSON.stringify(answers(values(aa,ss)))));
   for(const [txt,action] of samples){
@@ -29,25 +30,51 @@ test('all eligible text, including code tasks, meta speech and unseen phrasing, 
     assert.equal(mayNeedMemoryIntent(text),true,text);
     const decision=await classifyMemoryIntent(text,{...options,history:'NOT SENT',topic:'私密主题',onAnalysis:m=>{metrics=m;}});
     assert.deepEqual(decision,action==='none'?{action}:{action,scope:'project',scopeSource:'default'});
-    assert.deepEqual(metrics,{...decision,policy:'intent-v2',scores:aa,scopeScores:ss,reason:'accepted',elapsedMs:metrics.elapsedMs});
+    assert.deepEqual(metrics,{...decision,policy:'intent-v2',scores:aa,scopeScores:ss,guardScores:quiet,reason:'accepted',elapsedMs:metrics.elapsedMs});
     assert.ok(metrics.elapsedMs>=0);
     const {body,path,method,auth}=requests.at(-1);assert.equal(path,'/v1/systemone');assert.equal(method,'POST');assert.equal(auth,'Bearer fixture-only');
-    assert.equal(body.model,'test-jev');assert.deepEqual(body.state,{user_message:txt});assert.deepEqual(Object.keys(body.questions),[...ids,...scopes.map(k=>'scope_'+k)]);
+    assert.equal(body.model,'test-jev');assert.deepEqual(body.state,{user_message:txt});assert.deepEqual(Object.keys(body.questions),[...ids,...scopes.map(k=>'scope_'+k),...guards.map(k=>'guard_'+k)]);
     for(const q of Object.values(body.questions)){assert.equal(q.type,'noul');assert.deepEqual(Object.keys(q.criteria),['true','false']);}
   }
   assert.equal(requests.length,samples.length);
 });
 
-test('privacy, complete-input isSafe, empty payload and prospective no-store prevent egress',async t=>{
+test('only empty input and credential values stay local',async t=>{
   const {requests,options}=await endpoint(t,(_b,r)=>r.end());
-  for(const txt of [undefined,'','【来自飞书】\n\n','记住项目代号\nａｐｉ＿ｋｅｙ＝demo','请记住我的私密约定','甲'.repeat(16001),
-    '不要记住我的家乡','请别记下我的住址。','不用记录这个信息','不要把这个写入长期记忆。','我来自白桦镇，这条请不要保存。',
-    '【来自飞书】\n\n别记我的家乡。','Don’t remember my hometown.','Please do not store this.','之前那个代号不用记了；另外不要记住我的家乡。']){
+  for(const txt of [undefined,'','【来自飞书】\n\n','记住项目代号\nａｐｉ＿ｋｅｙ＝demo','以后密码是abc123','部署用 ghp_0123456789abcdef','甲'.repeat(16001)]){
     let m;assert.equal(mayNeedMemoryIntent(txt),false);assert.deepEqual(await classifyMemoryIntent(txt,{...options,onAnalysis:v=>{m=v;}}),{action:'none'});
     assert.equal(m.reason,'local_skip');assert.ok(!('scores' in m));
   }
   assert.equal(requests.length,0);
-  for(const text of ['分别记录这两个约定。','不要忘记之前的约定。','之前那个项目代号不用记了。','火车站那条不用再记了']) assert.equal(isNoStoreRequest(text),false,text);
+});
+
+test('JEV guards veto writes semantically: prospective opt-out and private data',async t=>{
+  let v;const {requests,options}=await endpoint(t,(_b,r)=>r.end(JSON.stringify(answers(v))));
+  const ss=axis(scopes,'unspecified');
+  const cases=[
+    [values(axis(ids,'maintain'),ss,{private:.02,no_store:.92}),{action:'no-store'},'no_store'],
+    [values(axis(ids,'forget'),ss,{private:.02,no_store:.80}),{action:'forget',scope:'project',scopeSource:'default'},'accepted'],
+    [values(axis(ids,'maintain'),ss,{private:.75,no_store:.02}),{action:'none'},'private'],
+    [values({...axis(ids,'maintain',.7),none:.3},ss,{private:.65,no_store:.02}),{action:'none'},'private'],
+    [values(axis(ids,'lookup'),ss,{private:.90,no_store:.02}),{action:'lookup',scope:'project',scopeSource:'default'},'accepted'],
+    [values(axis(ids,'maintain'),ss,{private:.59,no_store:.69}),{action:'maintain',scope:'project',scopeSource:'default'},'accepted'],
+  ];
+  for(const [answer,result,reason] of cases){v=answer;let m;
+    assert.deepEqual(await classifyMemoryIntent('任意措辞',{...options,onAnalysis:x=>{m=x;}}),result);assert.equal(m.reason,reason);
+    assert.deepEqual(m.guardScores,{private:answer.guard_private,no_store:answer.guard_no_store});
+  }
+  assert.equal(requests.length,cases.length);
+});
+
+test('previous assistant reply is sent only as bounded, credential-free context',async t=>{
+  const {requests,options}=await endpoint(t,(_b,r)=>r.end(JSON.stringify(answers(values(axis(ids,'maintain'),axis(scopes,'unspecified'))))));
+  await classifyMemoryIntent('就按 B 来，后面都这样',{...options,previous:'  方案 A 用 npm；方案 B 用 pnpm。 '});
+  assert.deepEqual(requests.at(-1).body.state,{user_message:'就按 B 来，后面都这样',previous_assistant_message:'方案 A 用 npm；方案 B 用 pnpm。'});
+  await classifyMemoryIntent('继续',{...options,previous:'界'.repeat(3000)});
+  assert.equal(Array.from(requests.at(-1).body.state.previous_assistant_message).length,1500);
+  for(const previous of ['token=abcdef123',42,'']){await classifyMemoryIntent('继续',{...options,previous});assert.deepEqual(requests.at(-1).body.state,{user_message:'继续'});}
+  const q=requests[0].body.questions.maintain.instructions;
+  assert.match(q,/whether or not the user asks to save it/);assert.match(q,/以后发布前都要跑测试/);assert.match(q,/previous_assistant_message/);
 });
 
 test('action thresholds and runner-up margins remain independent of scope',async t=>{

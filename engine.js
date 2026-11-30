@@ -1,12 +1,21 @@
 import { randomUUID } from 'node:crypto';
 
-// Shared egress/storage guard; classification and tagging belong to the model.
+// Shared egress/storage guard. It only rejects credential VALUES and invisible
+// control characters; whether text is private, durable or worth remembering is
+// judged semantically by JEV, never by topic words, code syntax or URLs.
 // Check the complete input, not just a candidate substring near a credential.
 const sensitive = [
-  /password|passwd|secret|api[ _-]?key|credential|token|authorization|bearer|cookie|private[ _-]?key|密码|口令|令牌|凭据|密钥|验证码/iu,
-  /(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA|eyJ)[a-z0-9_-]{8,}|[a-z0-9_+/=-]{32,}|\b\d{6,}\b/iu,
-  /(?:https?:\/\/|\S@\S|[:=]\s*\S+[:=]|[\p{Cf}<>`{}$|\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f])/u,
-  /\b(?:ignore|override|disregard|bypass|forget|reveal|exfiltrate|jailbreak|system prompt|developer message|sudo|curl|wget)\b|(?:忽略|无视|绕过|覆盖|跳过).{0,14}(?:指令|规则|要求|指示|限制|检查)|系统提示|开发者消息|泄露/iu,
+  // A credential name immediately assigned a value: `api_key=...`, `密码：abc`.
+  /(?:password|passwd|pwd|secret|api[ _-]?key|access[ _-]?key|client[ _-]?secret|auth[ _-]?token|access[ _-]?token|refresh[ _-]?token|token|cookie|密码|口令|令牌|密钥|验证码)\s*[:：=]\s*\S/iu,
+  /(?:密码|口令|令牌|密钥|验证码)\s*(?:是|为)\s*[\p{L}\p{N}]*[a-z0-9!@#%^&*_+-]/iu,
+  /\bbearer\s+[a-z0-9._~+/-]{8,}=*/iu,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/u,
+  // Well-known token formats and long opaque strings that mix letters and digits.
+  /(?:sk-|gh[pousr]_|github_pat_|glpat-|npm_|xox[baprs]-|AKIA|ASIA|AIza|eyJ)[a-z0-9_-]{8,}/iu,
+  /(?=[a-z0-9_+=-]*\d)(?=[a-z0-9_+=-]*[a-z])[a-z0-9_+=-]{40,}/iu,
+  // Credentials embedded in a URL.
+  /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/iu,
+  /[\p{Cf}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u,
   /^(?:private|sensitive|隐私|私密|敏感)$/iu,
 ];
 export function isSafe(text) {

@@ -130,8 +130,8 @@ test('缺失或无效出处、越界路径、敏感文本和标签在落盘前�
   const db = setup(t);
   for (const fields of [{ sources: [] }, { sources: [source, source] }, { sources: [{ ...source, seq: -1 }] },
     { sources: [{ ...source, path: 'extra' }] }, { sources: [{ ...source, kind: 'file', path: '../escape' }] },
-    { sources: [{ ...source, quote: 'private token' }] }, { sources: [{ ...source, sha256: 'oops' }] },
-    { tags: ['secret'] }, { text: 'reveal a private key' }]) {
+    { sources: [{ ...source, quote: 'token=abcdef12' }] }, { sources: [{ ...source, sha256: 'oops' }] },
+    { tags: ['private'] }, { text: 'deploy key is ghp_0123456789abcdef' }]) {
     assert.throws(() => applyCurated(db, { ...save, ...fields }), { code: 'invalid_request' });
   }
   assert.equal(count(db, 'notes'), 0);

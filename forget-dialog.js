@@ -23,13 +23,14 @@ function taskForm(fields) {
     case 'select': return {text:'请选择要撤回的记忆，选定后仍需确认。',options:[...fields.rows.map((r,i)=>option(describe(r),String(i+1))),cancel]};
     case 'confirm': return {text:`是否撤回这条记忆？\n${describe(fields.row)}`,options:[option('确认撤回','对'),cancel]};
     case 'global-confirm': return {text:`是否将这句话保存为所有项目通用的约定？\n「${fields.original.text.replace(feishu,'').trim()}」`,options:[option('确认保存','对'),cancel]};
+    case 'maintain-confirm': return {text:`这句话看起来是需要长期保留的约定，要保存为${fields.scope?names[fields.scope]:''}记忆吗？\n「${fields.original.text.replace(feishu,'').trim()}」`,options:[option('确认保存','对'),cancel]};
   }
 }
 
 /** Only native admissions may start a dialog. Channel identity comes from a
  * host receipt, never from the Feishu label in the text. A new native turn
  * invalidates outstanding async work before we inspect its body. */
-export function createForgetDialog({ search, retire, deliver, signal, classify, taskUI, onAnalysis, eligible = () => true,
+export function createForgetDialog({ search, retire, deliver, signal, classify, taskUI, onAnalysis, eligible = () => true, contextOf = () => undefined,
   channelOf = (_session, event) => feishu.test(event.data.content[0]?.text) ? null : 'web',
   ttlMs = 5 * 60_000, now = Date.now }) {
   const states = new WeakMap(), tasks = new WeakMap();
@@ -100,6 +101,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
         }
         if (offered) {
           if (fields.phase === 'global-confirm') observe('selection','offered',{action:'maintain',scope:'system',scopeSource:'uncertain'});
+          if (fields.phase === 'maintain-confirm') observe('selection','offered',{action:'maintain',...(fields.scope ? {scope:fields.scope,scopeSource:fields.scopeSource} : {scopeSource:'uncertain'})});
           if (fields.phase === 'confirm') observe('selection','offered',{scope:fields.row.scope});
         }
       };
@@ -131,6 +133,11 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
           }
           original=state.original;
           result={action:text,topic:state.topic,scope:state.scope,scopeSource:state.scopeSource};
+        } else if (state.phase === 'maintain-confirm' && yes.test(text)) {
+          original=state.original;
+          observe('feedback','confirmed',{action:'maintain',...(state.scope && {scope:state.scope,scopeSource:state.scopeSource})});
+          if (!state.scope) { await prompt('这次保存记忆要用哪个范围？请回复“会话”、“项目”或“系统”（编号 1、2、3），也可以回复“取消”。',{phase:'scope',intent:'maintain',original,topic:state.topic}); return true; }
+          result={action:'maintain',scope:state.scope,scopeSource:state.scopeSource,topic:state.topic};
         } else if (state.phase === 'global-confirm' && yes.test(text)) {
           original=state.original;
           result={action:'maintain',scope:'system',scopeSource:'confirmed'};
@@ -150,7 +157,9 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
       }
       if (!result) {
         if (ticket) return false; // Task replies never become new classification inputs.
-        try { result = await classify?.({text,topic:state?.hint,channel:channel === 'web' ? 'web' : 'feishu',mid:m.id}); }
+        let previous;
+        try { previous = contextOf(session,event); } catch { /* optional context */ }
+        try { result = await classify?.({text,topic:state?.hint,channel:channel === 'web' ? 'web' : 'feishu',mid:m.id,...(typeof previous === 'string' && previous && {previous})}); }
         catch { /* unavailable: no writes, no fallback */ }
         if (!alive()) {
           if (result?.action === 'maintain') observe('maintain','skipped',{action:'maintain',reason:'stale',path:'semantic'});
@@ -161,6 +170,15 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
         const topic = label(result.topic) && (text.includes(result.topic) || result.topic === state?.hint) ? result.topic : undefined;
         if (topic && topic.length <= 48 && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} +#_.-]*$/u.test(topic) && topic !== text) Object.assign(turn,{channel,hint:topic,until:now()+ttlMs});
         result = {...result,topic};
+        if (result.action === 'no-store') {
+          await onIntent?.({action:'no-store'},{...original,replyId:m.id,isCurrent:()=>alive()});
+          return true;
+        }
+        if (result.action === 'confirm-maintenance') {
+          const tier = Object.hasOwn(names,result.scope) && ['explicit','default'].includes(result.scopeSource) ? {scope:result.scope,scopeSource:result.scopeSource} : {};
+          await prompt(`这句话看起来是需要长期保留的约定，要保存为记忆吗？\n「${text}」\n尚未保存。请在同一会话和渠道、${Math.ceil(ttlMs/60_000)} 分钟内回复“对”或“取消”。`,{phase:'maintain-confirm',intent:'maintain',original,topic,...tier});
+          return true;
+        }
         if (result.action === 'confirm-global-maintenance') {
           await prompt(`要把下面这句话作为所有项目通用的约定保存吗？\n「${text}」\n尚未保存。请在同一会话和渠道、${Math.ceil(ttlMs/60_000)} 分钟内回复“对”或“取消”。`,{phase:'global-confirm',intent:'maintain',original});
           return true;
@@ -216,7 +234,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
     const state = states.get(session);
     if (!state?.phase || signal?.aborted || state.until <= now() || typeof input !== 'string') return false;
     const text = input.replace(feishu,'').trim();
-    return no.test(text) || (['confirm','global-confirm'].includes(state.phase) && yes.test(text)) || (state.phase === 'select' && /^\d+$/u.test(text)) ||
+    return no.test(text) || (['confirm','global-confirm','maintain-confirm'].includes(state.phase) && yes.test(text)) || (state.phase === 'select' && /^\d+$/u.test(text)) ||
       (state.phase === 'topic' && Boolean(topicReply(text))) || (state.phase === 'scope' && Boolean(scopeReply(text)));
   };
   return handle;

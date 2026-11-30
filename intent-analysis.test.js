@@ -68,9 +68,10 @@ test('CLI: histograms, exact small latencies, near thresholds, clean output on p
   assert.equal(action.histogram.maintain[8],21); assert.equal(r.candidates['selection/candidates'].total,3);
 });
 
-test('one eight-question router transaction produces one scored and sanitized decision', async t => {
+test('one ten-question router transaction produces one scored and sanitized decision', async t => {
   const {log,lines} = harness();
-  const all = {...scores, ...Object.fromEntries(Object.entries(scopeScores).map(([k,v])=>['scope_'+k,v]))};
+  const guardScores = {private:.05,no_store:.04};
+  const all = {...scores, ...Object.fromEntries(Object.entries(scopeScores).map(([k,v])=>['scope_'+k,v])), ...Object.fromEntries(Object.entries(guardScores).map(([k,v])=>['guard_'+k,v]))};
   const fetch = t.mock.method(globalThis,'fetch', async (_url, {body}) => {
     assert.deepEqual(Object.keys(JSON.parse(body).questions).sort(),Object.keys(all).sort());
     return Response.json({answers:Object.fromEntries(Object.entries(all).map(([k,noul])=>[k,{type:'noul',noul}]))});
@@ -79,7 +80,8 @@ test('one eight-question router transaction produces one scored and sanitized de
   const decision = await route({mid:'unredacted-id',text:'以后项目代号统一用青杉。'});
   assert.equal(fetch.mock.callCount(),1); assert.equal(lines.length,1); assert.equal(decision.action,'maintain');
   const record = parse(lines[0]); assert.ok(validRecord(record)); assert.equal(record.scopeSource,'explicit'); assert.equal(record.scope,'project');
-  assert.deepEqual(record.scores,scores); assert.deepEqual(record.scopeScores,scopeScores); assert.doesNotMatch(lines[0],/redacted|青杉|代号/);
+  assert.deepEqual(record.scores,scores); assert.deepEqual(record.scopeScores,scopeScores); assert.deepEqual(record.guardScores,guardScores);
+  assert.equal(validRecord({...record,guardScores:{...guardScores,extra:1}}),false); assert.doesNotMatch(lines[0],/redacted|青杉|代号/);
 });
 
 test('JEV failure reaches the journal and report without request or response secrets', async t => {

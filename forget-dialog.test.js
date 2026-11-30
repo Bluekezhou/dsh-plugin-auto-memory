@@ -55,14 +55,55 @@ test('已有明确措辞不越过模型：分类结果透传动作、范围、�
   }
 });
 
-test('只对原生同源人类文本送审；隐私、无存储请求及假飞书标识不会出机',async()=>{
+test('只对原生同源人类文本送审；凭据值及假飞书标识不会出机，隐私与不存储交给 JEV',async()=>{
   const h=fixture();const t='忘掉验收代号';
   for(const patch of [e=>{e.data.role='assistant'},e=>{e.data.source.kind='auto-memory'},e=>{e.data.source.principal='peer'},
     e=>{e.type='tool/result'},e=>{e.sourceEventSeqs=[1]},e=>{e.surfaceOp='replace'},e=>{e.seq=-1},e=>{e.data.content.push({type:'image'})},e=>{e.data.content[0].text='other'}]) assert.equal(await h.send(t,h.s,patch),false);
   assert.equal(await h.send(t,{...h.s,isOwnSeq:()=>false}),false);assert.equal(await h.send(t,{...h.s,header:{origin:'subagent',delegationDepth:1}}),false);
   assert.equal(await h.send('【来自飞书】\n\n'+t),false);
-  for(const text of ['密码是123456','这是保密的','不要记住我的住址']) await h.send(text);
+  for(const text of ['密码是123456','api_key=demo','ghp_0123456789abcdef']) await h.send(text);
   assert.deepEqual([h.calls,h.notices,h.queries],[[],[],[]]);
+  for(const text of ['这是保密的','不要记住我的住址']) await h.send(text);
+  assert.deepEqual(h.calls.map(c=>c.text),['这是保密的','不要记住我的住址']);
+});
+
+test('JEV 判定不存储时交给宿主清理，不写入、不提问',async()=>{
+  const h=fixture({classify:()=>({action:'no-store'})});
+  assert.equal(await h.send('这条就别留档了'),true);
+  assert.deepEqual(h.intents.map(([r])=>r),[{action:'no-store'}]);assert.ok(h.intents[0][1].isCurrent());
+  assert.deepEqual([h.notices,h.queries,h.retired],[[],[],[]]);
+});
+
+test('上一条助手回复只作为分类上下文传给 JEV',async()=>{
+  const h=fixture({contextOf:(_s,e)=>e.data.id==='m1'?'方案 A 用 npm，方案 B 用 pnpm。':undefined});
+  await h.send('就按 B 来，后面都这样');await h.send('继续');
+  assert.deepEqual(h.calls.map(c=>c.previous),['方案 A 用 npm，方案 B 用 pnpm。',undefined]);
+  const bad=fixture({contextOf:()=>{throw Error('x')}});assert.equal(await bad.send('继续'),true);assert.equal(bad.calls.length,1);
+});
+
+test('中间分数的长期约定：弹出保存确认；确认前不写，范围未定时再问范围',async()=>{
+  const {createIntentRouter}=await import('./intent-route.js');
+  const text='以后发布前都要跑测试';
+  const scoped={session:.05,project:.10,system:.08,unspecified:.90}, unclear={session:.40,project:.45,system:.30,unspecified:.50};
+  for(const [scopeScores,reply,expected] of [[scoped,'对',{action:'maintain',scope:'project',scopeSource:'default'}],[scoped,'取消',null],[unclear,'对','scope']]){
+    const route=createIntentRouter({optionsFor:async()=>({}),classifier:async(t,{onAnalysis})=>{
+      if(t!==text)return none;
+      onAnalysis({scores:{maintain:.68,forget:.04,lookup:.10,none:.40},scopeScores,reason:'below_threshold'});return {action:'ambiguous'};
+    }});
+    const h=fixture({classify:route});await h.send(text);
+    assert.equal(h.intents.length,0);assert.match(h.notices[0],/长期保留/u);assert.ok(h.notices[0].includes(text));
+    assert.equal(h.handle.expects(h.s,'对'),true);await h.send(reply);
+    if(expected==='scope'){assert.equal(h.intents.length,0);assert.match(h.notices.at(-1),/哪个范围/u);await h.send('项目');
+      assert.deepEqual(h.intents[0][0],{action:'maintain',scope:'project',scopeSource:'confirmed'});}
+    else if(expected){const [r,o]=h.intents[0];assert.deepEqual(r,expected);assert.equal(o.text,text);}
+    else assert.equal(h.intents.length,0);
+    assert.equal(h.calls.length,1,'the confirmation reply is never re-classified');
+  }
+  // Below the band, or another action close behind, stays silent.
+  for(const scores of [{maintain:.54,forget:.04,lookup:.10,none:.40},{maintain:.68,forget:.04,lookup:.60,none:.40},{maintain:.60,forget:.04,lookup:.10,none:.62}]){
+    const route=createIntentRouter({optionsFor:async()=>({}),classifier:async(_t,{onAnalysis})=>{onAnalysis({scores,scopeScores:scoped,reason:'below_threshold'});return {action:'ambiguous'};}});
+    const h=fixture({classify:route});await h.send(text);assert.deepEqual([h.intents,h.notices],[[],[]]);
+  }
 });
 
 test('缺失主题只接受带标签的真实澄清；保留范围，编号选择后仍须确认',async()=>{
@@ -189,7 +230,7 @@ test('独立待办：主题、候选、确认只能通过卡片继续；普通�
   await h.send('移除相关记忆');const [topic]=h.cards;
   assert.equal(topic.form.input,true);assert.equal(h.handle.expects(h.s,'主题：验收代号'),false);
   await h.send('主题：验收代号');await h.send('1');assert.deepEqual(h.queries,[]);
-  for(const value of ['', '保密', 'a\nb', {},'a'.repeat(121)])assert.equal(await topic.answer(value),false);
+  for(const value of ['', 'api_key=demo', 'a\nb', {},'a'.repeat(121)])assert.equal(await topic.answer(value),false);
   assert.ok(await topic.answer('验收代号'));const select=h.cards.at(-1);
   assert.deepEqual(h.queries,[{topic:'验收代号',scope:'project',scopeSource:'default'}]);
   assert.match(select.form.options[1].label,/白鹭/u);assert.equal(await select.answer('3'),false);
