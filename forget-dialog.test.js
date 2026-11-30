@@ -93,7 +93,7 @@ test('中间分数的长期约定：弹出保存确认；确认前不写，范�
     const h=fixture({classify:route});await h.send(text);
     assert.equal(h.intents.length,0);assert.match(h.notices[0],/长期保留/u);assert.ok(h.notices[0].includes(text));
     assert.equal(h.handle.expects(h.s,'对'),true);await h.send(reply);
-    if(expected==='scope'){assert.equal(h.intents.length,0);assert.match(h.notices.at(-1),/哪个范围/u);await h.send('项目');
+    if(expected==='scope'){assert.equal(h.intents.length,0);assert.match(h.notices.at(-1),/保存为记忆，请选择范围：\n「以后发布前都要跑测试」/u);await h.send('项目');
       assert.deepEqual(h.intents[0][0],{action:'maintain',scope:'project',scopeSource:'confirmed'});}
     else if(expected){const [r,o]=h.intents[0];assert.deepEqual(r,expected);assert.equal(o.text,text);}
     else assert.equal(h.intents.length,0);
@@ -272,4 +272,20 @@ test('独立任务：发布失败或尚未完成，按钮无权操作；不会�
   const pending=h.send('忘掉验收代号');await publishing;assert.equal(await answer('对'),false);
   rejectTask(Error('task unavailable'));await assert.rejects(pending,/task unavailable/u);
   assert.equal(await answer('对'),false);assert.equal(h.handle.expects(h.s,'对'),false);await h.send('对');assert.deepEqual([h.retired,h.notices],[[],[]]);
+});
+
+test('范围卡写明要保存的原话或要撤回、查询的主题，按钮说明各范围',async()=>{
+  const long='以后'+'很长的约定'.repeat(40);
+  const cases=[[{action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'},'以后发布前都要跑测试',/^要把下面这句话保存为记忆，请选择范围：\n「以后发布前都要跑测试」$/u],
+    [{action:'scope-clarify',intent:'forget',scopeSource:'uncertain',topic:'验收代号'},'忘掉验收代号',/^要撤回关于「验收代号」的记忆，请选择范围：$/u],
+    [{action:'scope-clarify',intent:'lookup',scopeSource:'uncertain'},'之前定过什么',/^要查询与下面这句话相关的记忆，请选择范围：\n「之前定过什么」$/u],
+    [{action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'},long,/…」$/u]];
+  for(const [result,text,pattern] of cases){
+    const h=withTasks({classify:()=>result});await h.send(text);const [card]=h.cards;
+    assert.match(card.form.text,pattern);
+    assert.deepEqual(card.form.options.map(o=>o.value),['会话','项目','系统','取消']);
+    assert.match(card.form.options[0].label,/仅本次对话/u);assert.match(card.form.options[2].label,/所有项目/u);
+  }
+  const h=withTasks({classify:()=>cases[0][0]});await h.send('以后发布前都要跑测试');
+  assert.ok(await h.cards[0].answer('项目'));assert.deepEqual(h.intents[0][0],{action:'maintain',scope:'project',scopeSource:'confirmed'});
 });

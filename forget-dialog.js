@@ -13,11 +13,22 @@ const describe = row => `【${names[row.scope]}范围】${row.text}`;
 const storageCode = value => ['profile_unavailable', 'storage_permission', 'unsafe_store', 'storage_unavailable'].includes(value?.code) ? `（${value.code}）` : '';
 
 const option = (label,value=label) => ({label,value});
+const clip = (text,max=160) => { const chars=Array.from(text.replace(feishu,'').trim()); return chars.length>max ? chars.slice(0,max).join('')+'…' : chars.join(''); };
+// Always say WHAT the scope applies to: the user's own sentence for a save,
+// the literal topic (or that sentence) for a lookup or withdrawal.
+function scopeQuestion({intent,original,topic}) {
+  const said = typeof original?.text === 'string' && original.text.trim() ? clip(original.text) : '';
+  if (intent === 'maintain') return said ? `要把下面这句话保存为记忆，请选择范围：\n「${said}」` : '这次保存记忆要用哪个范围？';
+  const verb = intent === 'forget' ? '撤回' : '查询';
+  if (topic) return `要${verb}关于「${topic}」的记忆，请选择范围：`;
+  return said ? `要${verb}与下面这句话相关的记忆，请选择范围：\n「${said}」` : `这次${verb}记忆要用哪个范围？`;
+}
+const scopeOptions = [option('会话（仅本次对话）','会话'),option('项目（当前目录）','项目'),option('系统（所有项目）','系统')];
 const verbs = {lookup:'查看已有记忆',maintain:'保存或更新约定',forget:'撤回已有记忆'};
 function taskForm(fields) {
   const cancel = option('取消');
   switch (fields.phase) {
-    case 'scope': return {text:`这次${{maintain:'保存或更新',forget:'撤回',lookup:'查询'}[fields.intent]}记忆要用哪个范围？`,options:[option('会话'),option('项目'),option('系统'),cancel]};
+    case 'scope': return {text:scopeQuestion(fields),options:[...scopeOptions,cancel]};
     case 'action': return {text:`关于「${fields.topic}」，请选择操作。`,options:[...fields.choices.map(k=>option(verbs[k],k)),cancel]};
     case 'topic': return {text:'请输入要撤回的记忆主题。',options:[cancel],input:true};
     case 'select': return {text:'请选择要撤回的记忆，选定后仍需确认。',options:[...fields.rows.map((r,i)=>option(describe(r),String(i+1))),cancel]};
@@ -136,7 +147,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
         } else if (state.phase === 'maintain-confirm' && yes.test(text)) {
           original=state.original;
           observe('feedback','confirmed',{action:'maintain',...(state.scope && {scope:state.scope,scopeSource:state.scopeSource})});
-          if (!state.scope) { await prompt('这次保存记忆要用哪个范围？请回复“会话”、“项目”或“系统”（编号 1、2、3），也可以回复“取消”。',{phase:'scope',intent:'maintain',original,topic:state.topic}); return true; }
+          if (!state.scope) { const fields={phase:'scope',intent:'maintain',original,topic:state.topic}; await prompt(`${scopeQuestion(fields)}\n请回复“会话”、“项目”或“系统”（编号 1、2、3），也可以回复“取消”。`,fields); return true; }
           result={action:'maintain',scope:state.scope,scopeSource:state.scopeSource,topic:state.topic};
         } else if (state.phase === 'global-confirm' && yes.test(text)) {
           original=state.original;
@@ -192,8 +203,8 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
           return true;
         }
         if (result.action === 'scope-clarify' && ['maintain','forget','lookup'].includes(result.intent)) {
-          await prompt(`这次${{maintain:'保存或更新',forget:'撤回',lookup:'查询'}[result.intent]}记忆要用哪个范围？请回复“会话”、“项目”或“系统”（编号 1、2、3），也可以回复“取消”。`,
-            {phase:'scope',intent:result.intent,original,topic});
+          const fields={phase:'scope',intent:result.intent,original,topic};
+          await prompt(`${scopeQuestion(fields)}\n请回复“会话”、“项目”或“系统”（编号 1、2、3），也可以回复“取消”。`,fields);
           return true;
         }
       }
