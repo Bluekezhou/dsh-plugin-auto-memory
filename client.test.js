@@ -137,11 +137,11 @@ test('test transport strips extra fields and rejects malformed or untrusted diag
 });
 // Drive the registered dock, not a router/global selector. A key change is a React
 // unmount; the effect's disposer must invalidate any outstanding result.
-function taskFixture(fetch, realTime=false, language='zh') {
+function taskFixture(fetch, realTime=false, language='zh', {clock=performance, storage}={}) {
   let module, Dock, states, cursor, setup, cleanup, timer = 0, words;
   const listeners = new Set(), timers = new Set();
-  vm.runInNewContext(src, { window: { __ModuleLoader__: { load: m => module = m } }, fetch, AbortController,
-    performance, document: { hidden:false, addEventListener: (_,f) => listeners.add(f), removeEventListener: (_,f) => listeners.delete(f) },
+  vm.runInNewContext(src, { window: { __ModuleLoader__: { load: m => module = m }, ...(storage && {sessionStorage:storage}) }, fetch, AbortController,
+    performance: clock, document: { hidden:false, addEventListener: (_,f) => listeners.add(f), removeEventListener: (_,f) => listeners.delete(f) },
     setTimeout: (fn,ms) => {
        const n = realTime ? setTimeout(()=>{timers.delete(n);fn();},ms) : ++timer; timers.add(n); return n;
      }, clearTimeout: n => {timers.delete(n); if(realTime) clearTimeout(n);} });
@@ -158,7 +158,7 @@ function taskFixture(fetch, realTime=false, language='zh') {
   function drawCard() { const node = draw()?.children.find(c=>typeof c?.type==='function'); if (!node) return null;
     states=card; cursor=0; return node.type(node.props); }
   draw(); cleanup = setup();
-  return { draw, drawCard, listeners, timers, close:cleanup };
+  return { draw, drawCard, listeners, timers, close:()=>cleanup(), reopen:()=>{ cleanup(); draw(); cleanup = setup(); } };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 test('dock reads its slot session only; controls post task versions outside chat, and refresh on conflict', async () => {
@@ -254,4 +254,19 @@ test('focused draft survives the deadline and polls; unmarked cards get no count
   assert.equal(nodes(dock.drawCard(),'small')[0].children[0],'10 秒后自动隐藏');
   const input=nodes(dock.drawCard(),'textarea')[0];input.props.onFocus();input.props.onChange({target:{value:'unfinished'}});
   await new Promise(r=>setTimeout(r,10100));assert.equal(nodes(dock.drawCard(),'textarea')[0].props.value,'unfinished');assert.equal(nodes(dock.drawCard(),'small').length,0);
+});
+
+test('a hidden prompt stays hidden after the dock remounts or the page reloads',async()=>{
+  const clock={t:1000,now(){return this.t;}}, saved=new Map(), storage={getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v)};
+  const row={id:'once',version:3,text:'Question',autoDismiss:true,options:[{label:'Yes',value:'yes'}]};
+  const fetch=async()=>({ok:true,json:async()=>[row]});
+  const dock=taskFixture(fetch,false,'zh',{clock,storage});
+  await flush();assert.equal(nodes(dock.drawCard(),'small')[0].children[0],'10 秒后自动隐藏');
+  clock.t+=10001;await [...dock.listeners][0]();assert.equal(dock.draw(),null);
+  dock.reopen();await flush();assert.equal(dock.draw(),null,'a remount must not restart the countdown');
+  dock.close();
+  const reloaded=taskFixture(fetch,false,'zh',{clock,storage});await flush();assert.equal(reloaded.draw(),null,'a reload keeps the dismissal');
+  reloaded.close();
+  const fresh=taskFixture(async()=>({ok:true,json:async()=>[{...row,version:4}]}),false,'zh',{clock,storage});await flush();
+  assert.equal(nodes(fresh.drawCard(),'small')[0].children[0],'10 秒后自动隐藏','a new version is a new prompt');fresh.close();
 });

@@ -178,6 +178,17 @@ window.__ModuleLoader__.load({
       .dsh-memory-tasks button[data-pending]{opacity:1;cursor:progress}
       @media(pointer:coarse){.dsh-memory-tasks textarea{font-size:16px}.dsh-memory-tasks button{min-height:44px}}
     `;
+    // Countdown deadlines outlive one dock instance: switching sessions or a dock
+    // re-render must not resurrect a prompt that already hid. Expired (0) entries
+    // are also kept in sessionStorage so a page reload does not show them again.
+    const sharedDeadlines = new Map(), dismissedKey = 'dsh-auto-memory:dismissed';
+    const storage = (() => { try { return window.sessionStorage || null; } catch { return null; } })();
+    try { const saved = JSON.parse(storage?.getItem(dismissedKey) || '[]'); if (Array.isArray(saved)) for (const k of saved) if (typeof k === 'string') sharedDeadlines.set(k, 0); } catch { /* no persisted tombstones */ }
+    function bury(k) {
+      sharedDeadlines.delete(k); sharedDeadlines.set(k, 0);
+      while (sharedDeadlines.size > 600) sharedDeadlines.delete(sharedDeadlines.keys().next().value);
+      try { storage?.setItem(dismissedKey, JSON.stringify([...sharedDeadlines].filter(([, v]) => v === 0).map(([key]) => key).slice(-300))); } catch { /* storage full or blocked */ }
+    }
     function TaskCard({ card, seconds, protect, busy, pendingKey, submit, t }) {
       const [text, setText] = useState('');
       const button = (label, value, key) => h('button', { type: 'button', key, disabled: busy || !value.trim(),
@@ -193,7 +204,7 @@ window.__ModuleLoader__.load({
     function TaskDock({ sessionId, t }) {
       const [cards, setCards] = useState([]), [message, setMessage] = useState(''), [pending, setPending] = useState(null);
       const [offline, setOffline] = useState(false), action = useRef(null), protect = useRef(null);
-      const [, redraw] = useState(0), clocks = useRef(new Map());
+      const [, redraw] = useState(0), clocks = useRef(sharedDeadlines);
       const cardKey = c => JSON.stringify([c.id,c.version]);
       useEffect(() => {
         const url = `/api/auto-memory/tasks?sessionId=${encodeURIComponent(sessionId)}`;
@@ -209,7 +220,7 @@ window.__ModuleLoader__.load({
             if (card.autoDismiss !== true) continue;
             const k = cardKey(card), end = deadlines.get(k);
             if (!end || end === Infinity) continue;
-            if (end <= now) deadlines.set(k,0);
+            if (end <= now) bury(k);
             else next = Math.min(next, (end-now)%1000 || 1000);
           }
           redraw(n=>n+1);
@@ -268,7 +279,7 @@ window.__ModuleLoader__.load({
           finally { clearTimeout(timeout); write = null; if (!stopped) { setPending(null); setOffline(true); void refresh(); } }
         };
         void refresh(); document.addEventListener('visibilitychange', refresh);
-        return () => { stopped = true; clearTimeout(tick); deadlines.clear(); protect.current=null; clearExpiry(); clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
+        return () => { stopped = true; clearTimeout(tick); protect.current=null; clearExpiry(); clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
       }, [sessionId]);
       const now = performance.now();
       const shown = cards.filter(c => c.autoDismiss !== true || clocks.current.get(cardKey(c)) > now);

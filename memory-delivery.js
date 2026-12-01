@@ -24,10 +24,16 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
       body.options.some(o=>typeof o?.label!=='string'||typeof o.value!=='string'||!o.value||o.value.length>256||!o.label||o.label.length>300)||new Set(body.options.map(o=>o.value)).size!==body.options.length)throw Error('Invalid memory task');
     const interactive=body.options.length>0||body.input===true;
     if(interactive && typeof fn!=='function')throw Error('Missing memory task handler');
+    // One live question per session: a newer question retires older web cards
+    // (from other messages) that the dialog can no longer answer anyway.
+    if(interactive && r.channel==='web')for(const other of sessions.get(session)?.values()??[])
+      if(other!==r && other.channel==='web' && other.card && !other.done){other.fn=null;other.card=null;other.version++;}
     r.fn=null;const version=++r.version,card={id:r.id,version,text:body.text,options:body.options.map(({label,value})=>({label,value})),input:body.input===true};
     if(r.channel==='web' && interactive && body.autoDismiss===true)card.autoDismiss=true;
     const transient=r.channel==='web' && !interactive && body.cancelled===true;
-    r.card=card;r.until=now()+(transient?Math.min(ttl,4000):ttl);r.done=!interactive;
+    // A card never outlives the dialog step that can answer it.
+    const life=transient?Math.min(ttl,4000):Number.isSafeInteger(body.expiresInMs)&&body.expiresInMs>0?Math.min(ttl,body.expiresInMs):ttl;
+    r.card=card;r.until=now()+life;r.done=!interactive;
     if(transient)r.transient=true;
     const handle=value=>act(session.id,r.id,version,value,r.channel);
     const write=async()=>{
@@ -45,7 +51,7 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
     const r=tasks.get(id);if(!r||r.session.id!==sid||!valid(r)||r.channel!==channel||r.version!==version||!r.fn||typeof value!=='string'||!value.trim()||value.length>2000)return false;
     if(!r.card.input&&!r.card.options.some(o=>o.value===value))return false;
     const fn=r.fn;r.fn=null; // reserve before the first await; duplicate clicks lose
-    try{const ok=await fn(value);if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:ok===false?'此操作已失效，请重新发起记忆任务。':'此操作已处理。',options:[]});return ok!==false;}
+    try{const ok=await fn(value);if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:ok===false?'这个提示已过期或已被新的提示替代，没有执行任何操作。':'此操作已处理。',options:[]});return ok!==false;}
     catch{if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:'未能确认操作结果，请重新核对记忆状态。',options:[]}).catch(()=>{});return false;}
   }
   function list(sid){const s=agents()?.get(sid)?.session;if(!live(s))return [];return [...(sessions.get(s)?.values()??[])].filter(r=>r.channel==='web'&&valid(r)&&r.card).slice(-12).map(r=>({...structuredClone(r.card),...(r.transient && {remainingMs:Math.max(0,r.until-now())})}));}

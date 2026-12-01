@@ -21,3 +21,21 @@ test('web controls update the same task without entering the agent; no cross-ses
 test('Feishu callback is bound to an inbound epoch and a single card; Web cannot redeem it',async t=>{const {s,tasks,services}=setup(t);let channel=Symbol(),cb,updates=0;services.feishuInboundReceipts={channelOf:()=>channel,async task(session,mid,c,f){assert.equal(session,s);assert.equal(mid,'q');cb=f;return {update(){updates++},close(){}}}};tasks.observe(s,'q',channel);await tasks.publish(s,'q',form,async()=>{await tasks.deliver(s,'q','ok');return true});assert.deepEqual(tasks.list(s.id),[]);assert.equal(await cb('system'),true);assert.equal(updates,1);assert.equal(await cb('system'),false);
  tasks.observe(s,'z',channel);channel=Symbol();await assert.rejects(tasks.publish(s,'z',form,()=>true));});
 test('expired and disposed tasks cannot execute',async t=>{const {s,tasks,expire}=setup(t);tasks.observe(s,'id','web');await tasks.publish(s,'id',form,()=>assert.fail());const [c]=tasks.list(s.id);expire();assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),false);assert.deepEqual(tasks.list(s.id),[])});
+test('a newer web question retires older unanswered questions; receipts stay; a card expires with its dialog step',async t=>{
+ const {s,tasks,setTime}=setup(t,60000);
+ for(const id of ['old','done','new'])tasks.observe(s,id,'web');
+ let oldCalls=0;await tasks.publish(s,'old',form,()=>{oldCalls++;return true;});await tasks.deliver(s,'done','已保存');
+ const [oldCard]=tasks.list(s.id);
+ await tasks.publish(s,'new',{...form,text:'新问题',expiresInMs:5000},()=>true);
+ assert.deepEqual(tasks.list(s.id).map(c=>c.text),['已保存','新问题']);
+ assert.equal(await tasks.act(s.id,oldCard.id,oldCard.version,'system','web'),false);assert.equal(oldCalls,0);
+ await tasks.deliver(s,'old','旧消息的回执仍可送达');assert.ok(tasks.list(s.id).some(c=>c.text==='旧消息的回执仍可送达'));
+ setTime(4999);assert.ok(tasks.list(s.id).some(c=>c.text==='新问题'));
+ setTime(5000);assert.ok(!tasks.list(s.id).some(c=>c.text==='新问题'));
+});
+test('a stale answer explains that nothing was done',async t=>{
+ const {s,tasks}=setup(t,60000);tasks.observe(s,'m','web');
+ await tasks.publish(s,'m',form,()=>false);const [c]=tasks.list(s.id);
+ assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),false);
+ assert.equal(tasks.list(s.id)[0].text,'这个提示已过期或已被新的提示替代，没有执行任何操作。');
+});

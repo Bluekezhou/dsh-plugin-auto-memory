@@ -43,8 +43,12 @@ function taskForm(fields) {
  * invalidates outstanding async work before we inspect its body. */
 export function createForgetDialog({ search, retire, deliver, signal, classify, taskUI, onAnalysis, eligible = () => true, contextOf = () => undefined,
   channelOf = (_session, event) => feishu.test(event.data.content[0]?.text) ? null : 'web',
-  ttlMs = 5 * 60_000, now = Date.now }) {
-  const states = new WeakMap(), tasks = new WeakMap();
+  ttlMs = 5 * 60_000, cooldownMs = 30 * 60_000, now = Date.now }) {
+  const states = new WeakMap(), tasks = new WeakMap(), declined = new WeakMap();
+  // After the user turns down an uncertain save/lookup prompt, do not ask the
+  // same kind of uncertain question again in this session for a while.
+  const cooling = (session,intent) => (declined.get(session)?.[intent] ?? 0) > now();
+  const decline = (session,intents) => { const d={...declined.get(session)}; for (const i of intents) if (i === 'maintain' || i === 'lookup') d[i]=now()+cooldownMs; declined.set(session,d); };
   async function handle(session, event, input, onIntent) {
     const m = event?.data;
     if (!session || session.header?.origin !== undefined || (session.header?.delegationDepth ?? 0) !== 0 ||
@@ -82,7 +86,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
           if (!alive()) return;
           // A pending question supplies no conversational hint to unrelated chat.
           delete turn.hint;
-          const form = taskForm(fields), next = {until:now()+ttlMs};
+          const form = {...taskForm(fields),expiresInMs:ttlMs}, next = {until:now()+ttlMs};
           if (fields.intent === 'maintain' || (fields.phase === 'action' && fields.choices.includes('maintain'))) form.autoDismiss = true;
           const values = form.options.map(o=>o.value);
           tasks.set(session,next);
@@ -120,7 +124,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
       let result, original = {event,text:input};
       if (state?.phase) {
         rootMid = state.rootMid;
-        if (no.test(text)) { observe('feedback','cancelled',{action:state.intent ?? 'forget'}); await deliver(session,m.id,'已取消，没有更改或撤回记忆。',{cancelled:true}); return true; }
+        if (no.test(text)) { decline(session,state.phase === 'action' ? state.choices : ['global-confirm','maintain-confirm'].includes(state.phase) ? ['maintain'] : state.phase === 'scope' ? [state.intent] : []); observe('feedback','cancelled',{action:state.intent ?? 'forget'}); await deliver(session,m.id,'已取消，没有更改或撤回记忆。',{cancelled:true}); return true; }
         if (state.phase === 'confirm' && yes.test(text)) {
           observe('feedback','confirmed',{scope:state.row.scope});
           let retired;
@@ -181,6 +185,10 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
         const topic = label(result.topic) && (text.includes(result.topic) || result.topic === state?.hint) ? result.topic : undefined;
         if (topic && topic.length <= 48 && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} +#_.-]*$/u.test(topic) && topic !== text) Object.assign(turn,{channel,hint:topic,until:now()+ttlMs});
         result = {...result,topic};
+        const quiet = intents => { observe('selection','suppressed',{action:intents[0]}); return true; };
+        if (['confirm-maintenance','confirm-global-maintenance'].includes(result.action) && cooling(session,'maintain')) return quiet(['maintain']);
+        if (result.action === 'scope-clarify' && cooling(session,result.intent)) return quiet([result.intent]);
+        if (result.action === 'clarify-action' && Array.isArray(result.choices) && result.choices.some(c => cooling(session,c))) return quiet(result.choices.filter(c => cooling(session,c)));
         if (result.action === 'no-store') {
           await onIntent?.({action:'no-store'},{...original,replyId:m.id,isCurrent:()=>alive()});
           return true;

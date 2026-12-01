@@ -289,3 +289,19 @@ test('范围卡写明要保存的原话或要撤回、查询的主题，按钮�
   const h=withTasks({classify:()=>cases[0][0]});await h.send('以后发布前都要跑测试');
   assert.ok(await h.cards[0].answer('项目'));assert.deepEqual(h.intents[0][0],{action:'maintain',scope:'project',scopeSource:'confirmed'});
 });
+
+test('拒绝不确定的保存或查询提示后，冷却期内同类不确定提示不再弹出；明确判定和撤回不受影响',async()=>{
+  const logs=[];let result={action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'};
+  const h=withTasks({classify:()=>result,cooldownMs:5000,onAnalysis:r=>logs.push(r)});
+  await h.send('以后发布前都要跑测试');assert.equal(h.cards.length,1);assert.equal(h.cards[0].form.expiresInMs,1000);
+  assert.ok(await h.cards[0].answer('取消'));
+  for(const r of [{action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'},{action:'confirm-maintenance'},{action:'confirm-global-maintenance'},{action:'clarify-action',choices:['maintain','forget'],topic:'代号'}]){
+    result=r;await h.send('以后提交前都要格式化 代号');
+  }
+  assert.equal(h.cards.length,1,'no new uncertain prompt while cooling down');
+  assert.equal(logs.filter(l=>l.outcome==='suppressed').length,4);
+  result={action:'scope-clarify',intent:'lookup',scopeSource:'uncertain'};await h.send('之前定过什么');assert.equal(h.cards.length,2,'other intents still ask');
+  result={action:'maintain',scope:'project',scopeSource:'default'};await h.send('以后统一用 pnpm');assert.equal(h.intents.at(-1)[0].action,'maintain');
+  h.expire();h.expire();h.expire();h.expire();h.expire();
+  result={action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'};await h.send('以后发布前都要跑测试');assert.equal(h.cards.length,3,'asks again after the cooldown');
+});

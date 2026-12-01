@@ -14,7 +14,7 @@ const OUTCOMES = {
   classify: ['classified', 'failed', 'filtered'],
   lookup: ['found', 'no-match', 'failed'],
   maintain: ['inspecting', 'saved', 'updated', 'skipped', 'clarify', 'failed', 'retired'],
-  selection: ['candidates', 'offered'], feedback: ['selected', 'confirmed', 'cancelled', 'expired'],
+  selection: ['candidates', 'offered', 'suppressed'], feedback: ['selected', 'confirmed', 'cancelled', 'expired'],
   final: ['success', 'failed'],
 };
 const ENUMS = {
