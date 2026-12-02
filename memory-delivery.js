@@ -30,9 +30,12 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
       if(other!==r && other.channel==='web' && other.card && !other.done){other.fn=null;other.card=null;other.version++;}
     r.fn=null;const version=++r.version,card={id:r.id,version,text:body.text,options:body.options.map(({label,value})=>({label,value})),input:body.input===true};
     if(r.channel==='web' && interactive && body.autoDismiss===true)card.autoDismiss=true;
-    const transient=r.channel==='web' && !interactive && body.cancelled===true;
+    const addressHint=r.channel==='web' && !interactive && body.addressHint===true;
+    if(addressHint)for(const other of sessions.get(session).values())if(other!==r && other.addressHint)drop(other);
+    r.addressHint=addressHint;
+    const transient=addressHint || (r.channel==='web' && !interactive && body.cancelled===true);
     // A card never outlives the dialog step that can answer it.
-    const life=transient?Math.min(ttl,4000):Number.isSafeInteger(body.expiresInMs)&&body.expiresInMs>0?Math.min(ttl,body.expiresInMs):ttl;
+    const life=transient?Math.min(ttl,addressHint?6000:4000):Number.isSafeInteger(body.expiresInMs)&&body.expiresInMs>0?Math.min(ttl,body.expiresInMs):ttl;
     r.card=card;r.until=now()+life;r.done=!interactive;
     if(transient)r.transient=true;
     const handle=value=>act(session.id,r.id,version,value,r.channel);
@@ -58,5 +61,5 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
   function clear(s){for(const r of sessions.get(s)?.values()??[])drop(r)}
   function close(){stopped=true;clearInterval(timer);for(const r of tasks.values())drop(r)}
   ctx.effect?.(()=>close);
-  return {observe,publish,act,list,clear,close,deliver:(s,id,text,{cancelled=false}={})=>publish(s,id,{text,options:[],cancelled})};
+  return {observe,publish,act,list,clear,close,deliver:(s,id,text,{cancelled=false,addressHint=false}={})=>publish(s,id,{text,options:[],cancelled,addressHint})};
 }

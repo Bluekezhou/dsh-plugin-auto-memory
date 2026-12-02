@@ -68,7 +68,10 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
     const body = input.replace(feishu,'');
     const addressedBody=memoryAddressBody(body);
     if(addressedBody!==null)tasks.delete(session); // An explicit request never answers a pending confirmation.
-    if(addressedBody===''){await deliver(session,m.id,'用法：@memory 后写明要保存、更正、查询或撤回的内容。例如：@memory 查询本项目的发布规则。未执行操作。');return true;}
+    const addressHint = text => channel==='web'
+      ? deliver(session,m.id,`${text} 无需暂停当前任务。`,{addressHint:true})
+      : deliver(session,m.id,text);
+    if(addressedBody===''){await addressHint('用法：@memory 后写明要保存、更正、查询或撤回的内容。例如：@memory 查询本项目的发布规则。未执行操作。');return true;}
     const prevState = addressedBody===null && prev?.channel === channel && prev.until > now() ? prev : null;
     const admit = () => states.get(session) === turn;
     if (!mayNeedMemoryIntent(body)) return true;
@@ -184,7 +187,9 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
           return true;
         }
         if(addressedBody!==null && (!result || ['none','ambiguous','unavailable'].includes(result.action))){
-          await tell(result?.action==='unavailable'||!result?'记忆意图判定不可用，未执行操作。':'未执行操作。请在 @memory 后说明是保存、更正、查询还是撤回，以及具体内容。');return true;
+          if(result?.action==='unavailable'||!result)await tell('记忆意图判定不可用，未执行操作。');
+          else await addressHint('未执行操作。请在 @memory 后说明是保存、更正、查询还是撤回，以及具体内容。');
+          return true;
         }
         if (!result) return true;
         // Store at most a literal topic, never an invented referent or the value/history.

@@ -70,6 +70,15 @@ function intentFlow(t, replies) {
   }
   return {dir,open,say,events,reader,journal,classified,passive,receipts,calls};
 }
+test('explicit memory address adds one routing reminder without replacing ordinary work',async t=>{
+  const h=intentFlow(t,[]),agent=h.open('main'),handle=h.events['agent/pre-step'];
+  const addr=human('addr','@memory 更新发布规则'),work=human('work','继续完成测试'),example=human('example','文档里提到 @memory。');
+  const run=(messages,admitted=messages,step=1)=>handle({step,agent,messages},async()=>({kind:'enter',messages:admitted}));
+  const result=await run([work,addr]);assert.deepEqual(result.messages.slice(1),[work,addr]);assert.equal(result.messages[0].source.form,'address-reminder');
+  assert.deepEqual((await run([addr],result.messages)).messages,result.messages);
+  assert.deepEqual((await run([example])).messages,[example]);assert.deepEqual((await run([addr],[])).messages,[]);
+  assert.deepEqual((await run([addr],[addr],2)).messages,[addr]);
+});
 function accepted(h){
   assert.deepEqual(h.classified,[convention]);
   const route=h.journal.filter(e=>e.stage==='route'&&e.outcome==='classified');

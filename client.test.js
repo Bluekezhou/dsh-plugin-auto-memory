@@ -243,30 +243,38 @@ test('a previously disabled tagging switch stays off until explicitly enabled', 
   assert.deepEqual(posts, [{ stage: 'TAG', mode: 'follow' }]);
 });
 
-// Exercise the real dock scheduler and its 4-second polling against a monotonic wall clock.
+// Drive the dock's timers and performance.now from the same virtual clock. Drain
+// async GETs between ticks so each poll installs its next deadline at the right time.
+function dockTime(t) {
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
+  return {clock:{now:()=>Date.now()},async advance(ms){
+    while(ms>0){const step=Math.min(ms,1000);t.mock.timers.tick(step);await flush();ms-=step;}
+  }};
+}
 test('ten seconds from first display: polls do not reset, timeout is local, new version is actionable', async t=>{
   const row={id:'timed',version:1,text:'Question',autoDismiss:true,options:[{label:'Yes',value:'yes'}]};
-  let cards=[row],gets=0;const posts=[];
+  const time=dockTime(t);let cards=[row],gets=0;const posts=[];
   const dock=taskFixture(async(_,opts)=>{
     if(opts.method==='POST'){posts.push(JSON.parse(opts.body));cards=[];return {ok:true};}
     gets++;return {ok:true,json:async()=>cards.map(c=>({...c}))};
-  },true,'en');t.after(dock.close);
+  },true,'en',time);t.after(dock.close);
   await flush();const label=()=>nodes(dock.drawCard(),'small')[0]?.children[0];
   assert.equal(label(),'Hides in 10s');
-  await new Promise(r=>setTimeout(r,5200));assert.ok(gets>=2);assert.match(label(),/^Hides in [1-5]s$/);
-  await new Promise(r=>setTimeout(r,5000));assert.equal(dock.draw(),null);assert.deepEqual(posts,[]);
+  await time.advance(5000);assert.ok(gets>=2);assert.equal(label(),'Hides in 5s');
+  await time.advance(4999);assert.equal(label(),'Hides in 1s');
+  await time.advance(1);assert.equal(dock.draw(),null);assert.deepEqual(posts,[]);
   await [...dock.listeners][0]();assert.equal(dock.draw(),null);
   cards=[{...row,version:2}];await [...dock.listeners][0]();assert.equal(label(),'Hides in 10s');
   await nodes(dock.drawCard(),'button')[0].props.onClick();assert.deepEqual(posts,[{sessionId:'embed:B',id:'timed',version:2,value:'yes'}]);
 });
 test('focused draft survives the deadline and polls; unmarked cards get no countdown',async t=>{
   let card={id:'form',version:1,input:true,text:'Details',options:[],autoDismiss:'true'};
-  const dock=taskFixture(async()=>({ok:true,json:async()=>[card]}),true);t.after(dock.close);
+  const time=dockTime(t),dock=taskFixture(async()=>({ok:true,json:async()=>[card]}),true,'zh',time);t.after(dock.close);
   await flush();assert.equal(nodes(dock.drawCard(),'small').length,0);
   card={...card,version:2,autoDismiss:true};await [...dock.listeners][0]();
   assert.equal(nodes(dock.drawCard(),'small')[0].children[0],'10 秒后自动隐藏');
   const input=nodes(dock.drawCard(),'textarea')[0];input.props.onFocus();input.props.onChange({target:{value:'unfinished'}});
-  await new Promise(r=>setTimeout(r,10100));assert.equal(nodes(dock.drawCard(),'textarea')[0].props.value,'unfinished');assert.equal(nodes(dock.drawCard(),'small').length,0);
+  await time.advance(10100);assert.equal(nodes(dock.drawCard(),'textarea')[0].props.value,'unfinished');assert.equal(nodes(dock.drawCard(),'small').length,0);
 });
 
 test('a hidden prompt stays hidden after the dock remounts or the page reloads',async()=>{

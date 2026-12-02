@@ -7,6 +7,15 @@ test('only cancelled web receipts disappear after four seconds',async t=>{
  setTime(3999);assert.equal(tasks.list(s.id)[0].remainingMs,1);
  setTime(4000);assert.deepEqual(tasks.list(s.id).map(c=>c.text),['已保存']);
 });
+test('web address hints replace only earlier hints in the same session and expire six seconds after replacement',async t=>{
+ const {s,tasks,services,setTime}=setup(t,60000),other=services.agents.get('other').session;
+ for(const [ss,id] of [[s,'first'],[s,'second'],[s,'normal'],[other,'other']])tasks.observe(ss,id,'web');
+ await tasks.deliver(s,'normal','记忆意图判定不可用');await tasks.deliver(s,'first','用法',{addressHint:true});await tasks.deliver(other,'other','另一个会话的用法',{addressHint:true});
+ setTime(1500);await tasks.deliver(s,'second','操作不明确',{addressHint:true});
+ assert.deepEqual(tasks.list(s.id).map(c=>[c.text,c.remainingMs]),[['操作不明确',6000],['记忆意图判定不可用',undefined]]);
+ assert.equal(tasks.list(other.id)[0].remainingMs,4500);setTime(7499);assert.equal(tasks.list(s.id)[0].remainingMs,1);
+ setTime(7500);assert.deepEqual(tasks.list(s.id).map(c=>c.text),['记忆意图判定不可用']);
+});
 const form={text:'此约定要应用到哪个范围？',options:[{label:'系统',value:'system'}]};
 test('only explicitly marked interactive Web pages request idle dismissal',async t=>{
  const {s,tasks}=setup(t); tasks.observe(s,'m','web');

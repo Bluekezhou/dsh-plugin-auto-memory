@@ -130,7 +130,7 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
   }, {global:true});
 
   ctx.on('agent/pre-step', async (payload, next) => {
-    const decision = await next();
+    let decision = await next();
     if (decision?.kind !== 'enter' || payload.signal?.aborted || stop.signal.aborted ||
         !Array.isArray(payload.messages) || !Array.isArray(decision.messages) ||
         decision.messages.some(m => m?.source?.kind === source && m.source.form === 'recall')) return decision;
@@ -140,11 +140,18 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
       const admitted = new Set(decision.messages.filter(humanText).map(m => m.id));
       const users = payload.step===1 ? payload.messages.filter(m => humanText(m) && admitted.has(m.id)) : [];
       const session=payload.agent?.session;
-      // A bare entry requests local usage, never a recall query.
-      if(users.length && users.every(m=>memoryAddressBody(humanText(m).replace(/^【来自飞书】\r?\n\r?\n/u,''))===''))return decision;
-      // Once JEV judged the latest input a prospective opt-out, skip recall too.
       if(!scopeKeys(session)?.project || noCapture.has(session))return decision;
-      const query=triggers.select(session,{userQuery:users.length?users.map(humanText).join('\n'):undefined});
+      const ordinary=users.filter(m=>memoryAddressBody(humanText(m).replace(/^【来自飞书】\r?\n\r?\n/u,''))===null);
+      if(ordinary.length!==users.length){
+        if(sidecarOptions.enabled && !await sidecarOptions.enabled())return decision;
+        if(payload.signal?.aborted||stop.signal.aborted)return decision;
+        if(!decision.messages.some(m=>m?.source?.kind===source && m.source.form==='address-reminder')){
+          const reminder={id:randomUUID(),role:'user',source:{kind:source,form:'address-reminder'},content:[{type:'text',text:'本轮路由提示：行首 @memory 消息交由记忆插件处理，不是给主 Agent 的新任务。不要代为执行、追问或声称已保存。继续已有任务或处理同批其他正常请求；若没有其他任务，无需另起任务。'}]};
+          decision={...decision,messages:[reminder,...decision.messages]};
+        }
+        if(!ordinary.length)return decision;
+      }
+      const query=triggers.select(session,{userQuery:ordinary.length?ordinary.map(humanText).join('\n'):undefined});
       if(!query)return decision;
       const hits=await reader.recall(session,query,{signal:payload.signal,excludeIds:users.map(m=>m.id)});
       if(!hits.length||payload.signal?.aborted||stop.signal.aborted)return decision;
