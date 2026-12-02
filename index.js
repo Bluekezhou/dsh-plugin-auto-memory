@@ -5,6 +5,7 @@ import { recallJev } from './jev.js';
 
 import { installSettings, getModelOptions } from './settings.js';
 import { createSidecar } from './sidecar.js';
+import { createSessionReader } from './session-reader.js';
 import { createForgetDialog } from './forget-dialog.js';
 import { createForgetStore } from './forget-store.js';
 import { createMemoryTasks } from './memory-delivery.js';
@@ -33,7 +34,7 @@ export async function apply(ctx) {
   installTaskWeb(ctx,tasks);
   const deliver = tasks.deliver;
   const reader = registerMemory(ctx, null, recallJev, stage=>getModelOptions(ctx,stage), {
-    deliver, tasks, taskUI:tasks.publish, analysisSink:line=>console.info(line),
+    deliver, tasks, taskUI:tasks.publish, sessionReader:createSessionReader, analysisSink:line=>console.info(line),
     enabled:async()=> (await getModelOptions(ctx,'TAG')).mode==='follow',
   }, storage);
   if(reader){registerQueryMemory(ctx,reader.lookup,reader.listProject);await installRestore(ctx,reader.readPinned);}
@@ -57,7 +58,7 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
     channelOf:(session,event)=>ctx.get?.('feishuInboundReceipts')?.channelOf?.(session,event.data.id) ?? (humanText(event.data).startsWith('【来自飞书】')?null:'web'),
     eligible:session=>!stop.signal.aborted && ctx.get?.('agents')?.get(session.id)?.session===session && !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id)});
   const sidecar=createSidecar({ctx,deliver, evidenceFor:collector.buildEvidence, store, ensureReady,onAnalysis:analysis, ...sidecarOptions, signal:stop.signal});
-  const noCapture=new WeakSet();
+  const noCapture=new WeakSet(), privacyFloor=new WeakMap();
   ctx.on('session/event', async (session, event) => {
     // A new human input reopens capture; if JEV later judges it a prospective
     // opt-out, the evidence ring is dropped and the echoes that follow stay out.
@@ -72,7 +73,7 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
     const text=humanText(event.data), mid=event.data.id, seq=event.seq;
     if(!scopeKeys(session)?.project || seq<=(latest.get(session)??-1))return;
     latest.set(session,seq);
-    if(sidecarOptions.taskUI && text)snapshots.set(event,collector.captureEvidence({session,trigger:event}));
+    if(!sidecarOptions.sessionReader && sidecarOptions.taskUI && text)snapshots.set(event,collector.captureEvidence({session,trigger:event}));
     const live=()=>!stop.signal.aborted && latest.get(session)===seq && ctx.get?.('agents')?.get(session.id)?.session===session && !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id);
     try{
       // Receipts from the ingress bridge are registered by synchronous observers.
@@ -94,6 +95,13 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
         if(!current())return;
         if(result.action==='no-store'){
           noCapture.add(session);sidecarOptions.tasks?.clear(session);sidecar.clear?.(session);triggers.forget(session);collector.forgetEvidence(session);
+          if(sidecarOptions.sessionReader){
+            privacyFloor.set(session,seq+1);
+            store(scopeKeys(session).session,true,db=>{
+              db.exec('CREATE TABLE IF NOT EXISTS evidence_boundary (id INTEGER PRIMARY KEY, floor INTEGER NOT NULL)');
+              db.prepare('INSERT INTO evidence_boundary VALUES (1,?) ON CONFLICT(id) DO UPDATE SET floor=max(floor,excluded.floor)').run(seq+1);
+            });
+          }
           return;
         }
         const scope=result.scope, scopeSource=result.scopeSource;
@@ -101,7 +109,7 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
         const original=origin?.event??event, input=origin?.text??text, replyId=origin?.replyId??mid;
         if(result.action==='maintain'){
           try{
-            const consumed=await sidecar(session,original,input,key,{action:'maintain',classified:true,scope,scopeSource,isCurrent:current,replyId,evidence:snapshots.get(original)});
+            const consumed=await sidecar(session,original,input,key,{action:'maintain',classified:true,scope,scopeSource,isCurrent:current,replyId,minSeq:privacyFloor.get(session)??0,evidence:snapshots.get(original)});
             if(!consumed && current()){
               analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'policy-blocked'});
               await deliver(session,replyId,'未保存：本条消息未通过记忆提取的本地检查。');

@@ -7,7 +7,7 @@ import {classifyMemoryIntent,intentTimeoutMs,mayNeedMemoryIntent} from './intent
 const ids=['maintain','forget','lookup','none'], scopes=['session','project','system','unspecified'];
 const axis=(labels,id,top=.95)=>Object.fromEntries(labels.map(k=>[k,k===id?top:.06]));
 const guards=['private','no_store'], quiet={private:.03,no_store:.02};
-const values=(a,s,g=quiet)=>({...a,...Object.fromEntries(Object.entries(s).map(([k,p])=>['scope_'+k,p])),...Object.fromEntries(Object.entries(g).map(([k,p])=>['guard_'+k,p]))});
+const values=(a,s,g=quiet)=>({dependent_assent:.01,memory_offer:.01,...a,...Object.fromEntries(Object.entries(s).map(([k,p])=>['scope_'+k,p])),...Object.fromEntries(Object.entries(g).map(([k,p])=>['guard_'+k,p]))});
 const answers=v=>({answers:Object.fromEntries(Object.entries(v).map(([id,noul])=>[id,{type:'noul',noul}]))});
 async function endpoint(t,reply){
   const requests=[];
@@ -21,7 +21,7 @@ async function endpoint(t,reply){
   return {requests,options:{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:'fixture-only',model:'test-jev'}};
 }
 
-test('all eligible text, including code, URLs, privacy words, opt-outs and unseen phrasing, gets one ten-question POST; no history or topic', async t=>{
+test('all eligible text, including code, URLs, privacy words, opt-outs and unseen phrasing, gets one twelve-question POST; no history or topic', async t=>{
   const samples=[['以后报数都写成大写','maintain'],['以后用 `pnpm install`，文档见 https://example.test/x','maintain'],['请记住我的私密约定','maintain'],['不要记住我的家乡','none'],['刚才那条不算了','forget'],['代号？','lookup'],['继续','none'],['打开项目日志','none'],['如果我说忘掉白桦，你会删吗？','none'],['另起一行\n这是普通消息','none'],['“记住这句话”','none'],['这个需要优化相关代码或任务提示词','none'],['甲'.repeat(2100),'none']];
   const ss=axis(scopes,'unspecified');let aa;
   const {requests,options}=await endpoint(t,(_b,res)=>res.end(JSON.stringify(answers(values(aa,ss)))));
@@ -33,7 +33,7 @@ test('all eligible text, including code, URLs, privacy words, opt-outs and unsee
     assert.deepEqual(metrics,{...decision,policy:'intent-v2',scores:aa,scopeScores:ss,guardScores:quiet,reason:'accepted',elapsedMs:metrics.elapsedMs});
     assert.ok(metrics.elapsedMs>=0);
     const {body,path,method,auth}=requests.at(-1);assert.equal(path,'/v1/systemone');assert.equal(method,'POST');assert.equal(auth,'Bearer fixture-only');
-    assert.equal(body.model,'test-jev');assert.deepEqual(body.state,{user_message:txt});assert.deepEqual(Object.keys(body.questions),[...ids,...scopes.map(k=>'scope_'+k),...guards.map(k=>'guard_'+k)]);
+    assert.equal(body.model,'test-jev');assert.deepEqual(body.state,{user_message:txt});assert.deepEqual(Object.keys(body.questions),[...ids,...scopes.map(k=>'scope_'+k),'dependent_assent','memory_offer',...guards.map(k=>'guard_'+k)]);
     for(const q of Object.values(body.questions)){assert.equal(q.type,'noul');assert.deepEqual(Object.keys(q.criteria),['true','false']);}
   }
   assert.equal(requests.length,samples.length);
@@ -138,4 +138,13 @@ test('HTTP 204 with a null body is an invalid response, not a network error',asy
 test('classification budget accepts only integer milliseconds within bounds',()=>{
   for (const s of ['', '999','30001','6000.5','1e3','-1000','6000ms',' 1000','1000\n']) assert.equal(intentTimeoutMs(s),6000,s);
   for (const s of ['1000','30000','4567']) assert.equal(intentTimeoutMs(s),Number(s));
+});
+
+test('assent needs a present, unequivocally affirmed offer; privacy and opt-out veto ambiguous and decisive saves',async t=>{
+  let answer;const {options}=await endpoint(t,(_b,r)=>r.end(JSON.stringify(answers(answer))));
+  const prior='要把这条项目约定存为记忆吗？';
+  for(const [previous,offer,guards,want] of [[prior,.84,quiet,'none'],[undefined,.99,quiet,'none'],[prior,.95,{private:.75,no_store:.02},'none'],[prior,.95,{private:.01,no_store:.9},'no-store'],[prior,.95,quiet,'maintain']]){
+    answer={...values(axis(ids,'maintain'),axis(scopes,'project'),guards),dependent_assent:.98,memory_offer:offer};
+    assert.equal((await classifyMemoryIntent('可以',{...options,previous})).action,want);
+  }
 });

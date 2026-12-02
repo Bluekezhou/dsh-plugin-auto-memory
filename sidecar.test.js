@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';import {join,dirname} from 'node:path';import {DatabaseSync} from 'node:sqlite';
+import {runMemoryWorker as legacyWorker} from './fixtures/legacy-worker.js';
 import {createSidecar} from './sidecar.js';
 import {createEvidenceCollector} from './evidence.js';
 import {createIntentAnalysis,PREFIX,validRecord} from './intent-analysis.js';
@@ -17,7 +18,7 @@ function fixture(t, actions, onAnalysis){
   const services={feishuInboundReceipts:{channelOf:(_s,id)=>id==='user-2'?binding:'web'},agents:new Map([[session.id,agent]]),llm:{async *stream(r){calls.push(r);assert.equal(r.provider,route.provider);assert.equal(r.model,route.model);const a=actions.shift();assert.ok(a);yield {type:'text-delta',text:typeof a==='string'?a:JSON.stringify(a)};yield {type:'finish',reason:{kind:'stop'}}}}};
  const project=scopeKeys(session).project,db=new DatabaseSync(join(root,'fixture.sqlite'));t.after(()=>db.close());
  const taskUI=async(s,id,form,answer)=>{assert.equal(s,session);cards.push({id,...form,answer});};
-  const run=createSidecar({taskUI,onAnalysis,ctx:{get:k=>services[k]},evidenceFor:opts=>{assert.equal(opts.files,false);return evidence.buildEvidence(opts)},store:(key,write,fn)=>{if(key!==project){assert.equal(write,false);return;}return fn(db)},signal:new AbortController().signal,deliver:async(s,id,text)=>{assert.equal(s,session);notices.push({id,text})}});
+  const run=createSidecar({worker:legacyWorker,taskUI,onAnalysis,ctx:{get:k=>services[k]},evidenceFor:opts=>{assert.equal(opts.files,false);return evidence.buildEvidence(opts)},store:(key,write,fn)=>{if(key!==project){assert.equal(write,false);return;}return fn(db)},signal:new AbortController().signal,deliver:async(s,id,text)=>{assert.equal(s,session);notices.push({id,text})}});
  const prepare=(seq,text,resume=false)=>{latest=seq;const e={type:'user/message',surfaceOp:'append',seq,data:{role:'user',id:'user-'+seq,source:{kind:'user'},content:[{type:'text',text}]}};evidence.observeEvidence(session,e);const snapshot=evidence.captureEvidence({session,trigger:e});return ()=>resume?run.resume(session,e,text,project):run(session,e,text,project,{action:'maintain',scope:'project',scopeSource:'default',classified:true,evidence:snapshot,isCurrent:()=>latest===seq});};
  const assistant=(seq,text)=>evidence.observeEvidence(session,{type:'assistant/message',surfaceOp:'append',seq,data:{message:{role:'assistant',id:'answer-'+seq,source:{kind:'model'},content:[{type:'text',text}]}}});
  const user=(...args)=>prepare(...args)();

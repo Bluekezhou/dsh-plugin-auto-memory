@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isSafe } from './engine.js';
 import { buildEvidence, isEvidenceText } from './evidence.js';
-import { runMemoryWorker } from './memory-worker.js';
+import { createNativeWorker } from './native-worker.js';
+import { registry } from './memory-tools.js';
 import { listCurated, applyCurated } from './curated-store.js';
 import { scopeKeys } from './scopes.js';
 import { StorageError } from './storage-health.js';
@@ -27,7 +28,7 @@ function verified(row,session,event,id) {
 }
 const diagnostics=new Map([['transport','会话模型调用失败或响应流未正常结束'],['empty-output','会话模型没有返回可用文本'],['timeout','会话模型提取超时'],['truncated','会话模型输出超过提取限制或被截断'],['invalid-json','会话模型输出不是有效的 JSON'],['unsupported-action','会话模型返回了不支持的记忆操作'],['invalid','记忆提案的格式、选项或引用未通过校验'],['worker-error','读取或处理记忆证据失败'],['unavailable','会话模型不可用']]);
 
-export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAnalysis,worker=runMemoryWorker,evidenceFor=buildEvidence,deadlineMs=60000}) {
+export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAnalysis,worker=createNativeWorker(ctx,registry),sessionReader,evidenceFor=buildEvidence,deadlineMs=60000}) {
   const pending=new WeakMap(), busy=new Map();
   const agentOf=s=>ctx.get?.('agents')?.get(s.id);
   const channel=(s,id,text)=>ctx.get?.('feishuInboundReceipts')?.channelOf?.(s,id) ?? (text.startsWith('【来自飞书】')?null:'web');
@@ -60,13 +61,16 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
       if(seen()){analysis('skipped','duplicate');return true;}
       const route=agent.model?.current?.();
       if(!route?.provider || !route?.model){await receipt('未保存：当前会话没有可用的模型。','failed','model-unavailable');return true;}
-      // The session permission adapter is not a Host filesystem grant. Only the
-      // bounded, committed conversation catalog is visible; no paths or tools.
-      const base=await (hint.evidence ?? evidenceFor({session,trigger:event,files:false}));
+      // The real host binds a single persisted session; never substitute a recent
+      // ring buffer when the log is unavailable. Legacy embedders inject evidence.
+      const persistedFloor=sessionReader ? store(keys.session,false,db=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence_boundary'").get() ? db.prepare('SELECT floor FROM evidence_boundary WHERE id=1').get()?.floor : 0) : 0;
+      const base=sessionReader ? await sessionReader({ctx,session,event,signal:taskSignal,minSeq:Math.max(hint.minSeq??0,persistedFloor??0)}) : await (hint.evidence ?? evidenceFor({session,trigger:event,files:false}));
+      if(!base){await receipt('未保存：未取得当前会话的可读日志。','failed','no-evidence');return true;}
       if(!alive())return true;
       const first=await base.read('e1');
       if(!verified(first,session,event,'e1') || first.kind!=='user' || first.text!==input || first.source.seq!==event.seq){await receipt('未保存：本轮原文不足以核对这条记忆。','skipped','no-evidence');return true;}
       const all={
+        ...(sessionReader && {path:base.path,around:async(...args)=>(await base.around(...args)).filter(row=>verified(row,session,event,row?.id)),search:(...args)=>base.search(...args)}),
         list:async()=>(await base.list()).filter(r=>['user','assistant','tool'].includes(r?.kind)),
         read:async id=>{const row=await base.read(id);return verified(row,session,event,id)?row:null;}
       };
@@ -107,7 +111,8 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
       }
       async function selected(row){
         // Only the material the user selected can support the next proposal.
-        const evidence={list:()=>[{id:row.id,kind:row.kind}],read:id=>id===row.id?row:null};
+        const chosen=row.id.startsWith('s')?{...row,id:'e1'}:row;
+        const evidence={list:()=>[{id:chosen.id,kind:chosen.kind}],read:id=>id===chosen.id?chosen:null};
         await extract(evidence,true);
       }
       async function extract(evidence,preview=false){
@@ -115,7 +120,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         const known=store(key,false,db=>listCurated(db))??[];
         taskSignal.throwIfAborted();analysis('inspecting');
         let extraction;
-        const result=await worker({text:input,evidence,known,options:{provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;}}});
+        const result=await worker({text:input,evidence,known,options:{parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;}}});
         taskSignal.throwIfAborted();if(!alive())return;
         if(result && (Object.hasOwn(result,'scope') || Object.hasOwn(result,'scopeSource')))throw Error();
         if(result?.action==='clarify' && isSafe(result.question) && isEvidenceText('assistant',result.question) && result.question.length<=240){await choose(result.question);return;}

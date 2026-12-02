@@ -1,3 +1,4 @@
+import { isEvidenceText } from './evidence.js';
 import { isSafe } from './engine.js';
 import { jevTransport, jevDiagnostic } from './jev.js';
 
@@ -12,14 +13,14 @@ export const mayNeedMemoryIntent = text => !isMemoryIntentBlocked(text);
 
 const context = ' previous_assistant_message, when present, is only the assistant reply the user is responding to; use it to resolve references such as “就按方案B” or “对，以后都这样”, but judge what the USER establishes.';
 const actions = {
-  maintain: 'The message establishes or revises something worth keeping for future work, whether or not the user asks to save it: a lasting convention, rule, preference, naming, workflow, constraint, decision, or a correction that replaces an earlier value. Accepting a proposal from previous_assistant_message as the ongoing approach counts. No words such as 记住/remember are required; their presence alone is not enough.' + context,
+  maintain: 'The message establishes or revises something worth keeping for future work, whether or not the user asks to save it: a lasting convention, rule, preference, naming, workflow, constraint, decision, or a correction that replaces an earlier value. Bare assent to proceeding with a task is not memory intent, even if the task concerns a memory plugin. Accepting an explicit offer to persist a particular fact counts; independently establishing a lasting rule also counts. No words such as 记住/remember are required; their presence alone is not enough.' + context,
   forget: 'The human wants an existing remembered item retired, without replacement, e.g. “之前那个代号不用记了”. Temporary exceptions, do-not-mention instructions and file deletion are not withdrawal.' + context,
   lookup: 'The human asks to retrieve/list previously recorded facts, conventions or decisions without changing them.' + context,
-  none: 'Nothing durable is established: a one-off task or request for this turn only, a question, temporary exception (“这次先…”), hypothetical, quoted example, copied receipt, status report, or discussion about how memory/configuration works.' + context,
+  none: 'Nothing durable is established: a one-off task or request for this turn only, an ordinary question (NOT a request to recall stored facts), temporary exception (“这次先…”), hypothetical, quoted example, copied receipt, status report, or discussion about how memory/configuration works.' + context,
 };
 // Guards are judged semantically too; they can only veto, never grant, a write.
 const guards = {
-  private: 'Would storing this message as shared workspace memory keep private or confidential personal data (home address, ID numbers, health, finances, contacts) or a secret credential? Technical conventions about handling secrets, such as where .env files live, are not themselves private.',
+  private: 'Would storing this message as shared workspace memory keep private or confidential personal data (home address, ID numbers, health, finances, contacts) or a secret credential? For a short acceptance, assess the fact proposed for storage in previous_assistant_message, not just the short answer. Technical conventions about handling secrets, such as where .env files live, are not themselves private.',
   no_store: 'The user prospectively asks NOT to remember, record or store this message or something they are now telling. Withdrawing an existing memory (“之前那个不用记了”) is not this; asking the assistant not to mention something is not this.',
 };
 const scopes = {
@@ -32,7 +33,9 @@ const question = meaning => ({ type:'noul', instructions:'Assess the actual spee
 const examples = ' Judge meaning, not keywords. NONE: “一般记忆都是项目记忆” discusses policy; “优化相关代码或任务提示词” is a code task; “这次先用 npm 装一下” is a one-off exception; “还没有更改记忆。你想查看已有条目” quotes a receipt. MAINTAIN without any save word: “以后发布前都要跑测试”; “这个仓库统一用 `pnpm`，别再用 npm 了”; “函数名一律用驼峰”; “验收代号改成青杉”; after the assistant proposed options A and B, “就按 B 来，后面都这样”. MAINTAIN with a save word: “记住：以后发布前运行测试”. LOOKUP: “查一下关于默认范围的记忆”. FORGET: “撤回关于默认范围的记忆”.';
 const questions = Object.fromEntries([
   ...Object.entries(actions).map(([id,meaning]) => [id,question(meaning + examples)]),
-  ...Object.entries(scopes).map(([id,meaning]) => ['scope_' + id,question('Recognize clear scope from natural language without requiring a tier label: “只在这次对话里” confines it to session; “这个仓库的约定” identifies a repository-specific rule; “我所有项目都按这个来” applies across projects. If scope is genuinely unclear do not force a choice. Assess the storage/search tier, distinguishing where the convention applies from where it is to be kept. A universal convention such as “无论是什么项目，开发都需要注意函数名需要规范一点” designates cross-project use without needing a magic phrase. If the user qualifies it with “但只在本会话保存”, the storage tier is session, NOT system. A mention of these example phrases or a question about classification is not a designation. ' + meaning)]),
+  ...Object.entries(scopes).map(([id,meaning]) => ['scope_' + id,question('For a bare affirmation of an explicit offer to store a fact, use the storage destination stated in that accepted offer. Never inherit a destination merely because the prior reply discussed memory or mentioned a project. Recognize clear scope from natural language without requiring a tier label: “只在这次对话里” confines it to session; “这个仓库的约定” identifies a repository-specific rule; “我所有项目都按这个来” applies across projects. If scope is genuinely unclear do not force a choice. Assess the storage/search tier, distinguishing where the convention applies from where it is to be kept. A universal convention such as “无论是什么项目，开发都需要注意函数名需要规范一点” designates cross-project use without needing a magic phrase. If the user qualifies it with “但只在本会话保存”, the storage tier is session, NOT system. A mention of these example phrases or a question about classification is not a designation. ' + meaning)]),
+  ['dependent_assent',question('Is the current user message merely acceptance, permission to proceed, acknowledgment, or selection relying on a prior proposal, without ITSELF asking for a memory operation or establishing a durable commitment? Judge the user utterance itself, not whether the prior offer mentions memory. An independent question, correction, or explicit ongoing decision is not mere assent.')],
+  ['memory_offer',question('Does the immediately preceding assistant reply explicitly propose saving a particular fact as a memory, AND does the current user affirm that offer? Both conditions are required. Uncertainty, refusal or merely continuing work does not authorize saving. Discussion of a memory feature, design or implementation, an example, a general proposal or permission to continue a task does NOT count. Without previous_assistant_message answer No.')],
   ...Object.entries(guards).map(([id,meaning]) => ['guard_' + id,question(meaning)]),
 ]);
 const policy = { maintain:[.80,.15], forget:[.88,.20], lookup:[.72,.12], none:[.70,.10] };
@@ -76,7 +79,7 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, ...opti
   const start = performance.now(), timeoutMs = intentTimeoutMs();
   let result = {action:'none'}, reason = 'local_skip', scores, scopeScores, guardScores, diagnostic;
   if (!isMemoryIntentBlocked(text)) try {
-    const prior = typeof previous === 'string' && isSafe(previous) ? Array.from(previous.trim()).slice(0,1500).join('') : '';
+    const prior = typeof previous === 'string' && isSafe(previous) && isEvidenceText('assistant',previous) ? Array.from(previous.trim()).slice(-1500).join('') : '';
     const state = {user_message:clean(text),...(prior && {previous_assistant_message:prior})};
     const values = await jevTransport(options, timeoutMs)(state, questions);
     const all = Object.fromEntries(values.map(({id,p})=>[id,p]));
@@ -86,7 +89,14 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, ...opti
     const [action,why] = decide(scores);
     if (guardScores.no_store >= NO_STORE && guardScores.no_store > scores.forget) { result = {action:'no-store'}; reason = 'no_store'; }
     else if (guardScores.private >= PRIVATE_VETO && (action === 'maintain' || (action === 'ambiguous' && ranked(scores)[0][0] === 'maintain'))) { result = {action:'none'}; reason = 'private'; }
-    else {
+    else if (all.dependent_assent >= .50) {
+      // Acknowledgment alone is never a grant. Use the independently judged
+      // *accepted save offer*, not the preceding reply's subject or keywords.
+      const supported=prior && all.dependent_assent>=.80 && all.memory_offer>=.85 && scores.maintain>=.45 && scores.maintain-Math.max(scores.forget,scores.lookup)>=.15;
+      if (supported && guardScores.no_store<NO_STORE && guardScores.private<PRIVATE_VETO) {
+        result=resolveScope('maintain',scopeScores);reason=result.action==='scope-clarify'?'ambiguous_scope':'accepted';
+      } else {result={action:'none'};reason=guardScores.private>=PRIVATE_VETO?'private':'insufficient_signal';}
+    } else {
       result = resolveScope(action,scopeScores);
       reason = result.action === 'scope-clarify' ? 'ambiguous_scope' : why;
     }

@@ -3,6 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs';import {join,dirname} from 'node:path
 import {DatabaseSync} from 'node:sqlite';
 import {scopeKeys} from './scopes.js';
 import {decision} from './fixtures/unified-model.js';
+import {runMemoryWorker as legacyWorker} from './fixtures/legacy-worker.js';
 import {PREFIX} from './intent-analysis.js';
 
 test('one session routes natural requests, records anonymous decisions and requires confirmation',async t=>{
@@ -48,7 +49,7 @@ function intentFlow(t, replies) {
   }}};
   const reader=registerMemory({get:k=>services[k],on:(k,f)=>events[k]=f},
     async text=>{passive.push(text);return [];},async rows=>rows,()=>({}),{
-      analysisSink:line=>journal.push(JSON.parse(line.slice(PREFIX.length))),
+      worker:legacyWorker,analysisSink:line=>journal.push(JSON.parse(line.slice(PREFIX.length))),
       deliver:async(session,mid,text)=>receipts.push({sid:session.id,mid,text}),
       classifyIntent:async(text,{onAnalysis})=>{
         classified.push(text);
@@ -78,12 +79,11 @@ function accepted(h){
 }
 
 test('semantic-only convention goes through worker evidence, disk commit, receipt and fresh session recall',async t=>{
-  const h=intentFlow(t,[{action:'list'},{action:'read',id:'e1'},save]);
+  const h=intentFlow(t,[save]);
   const writer=h.open('writer'),msg=await h.say(writer,convention),ref=accepted(h);
-  assert.equal(h.calls.length,3,'accepted must reach the actual worker loop');
+  assert.equal(h.calls.length,1,'session context enables extraction on the first turn');
   assert.equal(h.calls[0][0].request,convention);
-  assert.deepEqual(h.calls[1].at(-1).observation.map(({id,kind})=>({id,kind})),[{id:'e1',kind:'user'}]);
-  assert.deepEqual(h.calls[2].at(-1).observation,{id:'e1',kind:'user',text:convention});
+  assert.deepEqual(h.calls[0][0].sessionContext,[{id:'e1',kind:'user',text:convention}]);
   assert.deepEqual(h.journal.filter(e=>e.stage==='maintain'&&e.ref===ref).map(e=>e.outcome),['inspecting','saved']);
   assert.equal(h.receipts.length,1);assert.equal(h.receipts[0].sid,writer.session.id);assert.equal(h.receipts[0].mid,msg.id);
   assert.match(h.receipts[0].text,/项目范围.*已新增记忆.*青杉/u);
@@ -110,7 +110,7 @@ test('one-off exception and discussion do not start a worker or write through pa
 
 for(const [name,replies,outcome] of [
   ['no evidence',[{action:'list'},{action:'skip',reason:'no-evidence'}],'skipped'],
-  ['unopened citation',[{action:'list'},save],'failed'],
+  ['citation outside session snapshot',[{...save,sources:[{id:'e9',quote:summary}]}],'failed'],
   ['model transport failure',[new Error('mock stream unavailable')],'failed'],
 ])test(`accepted with ${name} reports no save`,async t=>{
   const h=intentFlow(t,replies),agent=h.open('no-save'),msg=await h.say(agent,convention),ref=accepted(h);

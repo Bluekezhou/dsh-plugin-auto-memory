@@ -68,10 +68,10 @@ test('CLI: histograms, exact small latencies, near thresholds, clean output on p
   assert.equal(action.histogram.maintain[8],21); assert.equal(r.candidates['selection/candidates'].total,3);
 });
 
-test('one ten-question router transaction produces one scored and sanitized decision', async t => {
+test('one twelve-question router transaction produces one scored and sanitized decision', async t => {
   const {log,lines} = harness();
   const guardScores = {private:.05,no_store:.04};
-  const all = {...scores, ...Object.fromEntries(Object.entries(scopeScores).map(([k,v])=>['scope_'+k,v])), ...Object.fromEntries(Object.entries(guardScores).map(([k,v])=>['guard_'+k,v]))};
+  const all = {dependent_assent:.02,memory_offer:.01,...scores, ...Object.fromEntries(Object.entries(scopeScores).map(([k,v])=>['scope_'+k,v])), ...Object.fromEntries(Object.entries(guardScores).map(([k,v])=>['guard_'+k,v]))};
   const fetch = t.mock.method(globalThis,'fetch', async (_url, {body}) => {
     assert.deepEqual(Object.keys(JSON.parse(body).questions).sort(),Object.keys(all).sort());
     return Response.json({answers:Object.fromEntries(Object.entries(all).map(([k,noul])=>[k,{type:'noul',noul}]))});

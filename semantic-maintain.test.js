@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
+import {runMemoryWorker as legacyWorker} from './fixtures/legacy-worker.js';
 import {createSidecar} from './sidecar.js';
 import {scopeKeys} from './scopes.js';
 import {StorageError} from './storage-health.js';
@@ -22,7 +23,7 @@ function fixture(t,{sidecarOptions={},finalAction,evidenceText}={}){
     const a=messages.length===1?{action:'list'}:messages.length===3?{action:'read',id:'e1'}:finalAction?finalAction(req):{action:mode,...(mode==='update' && {id:req.known[0].id,expectedVersion:req.known[0].version}),text:proposal,tags:['验收代号'],sources:[{id:'e1',quote}]};
     yield {type:'text-delta',text:JSON.stringify(a)};yield {type:'finish',reason:{kind:'stop'}};}};
   const services={agents:new Map([[session.id,{session,model:{current:()=>({model:'active',provider:'p'})}}]]),llm};
-  const run=createSidecar({ctx:{get:k=>services[k]},signal:new AbortController().signal,store,deliver:async(s,id,msg)=>{recipients.push(id);receipts.push(msg)},onAnalysis:e=>events.push(e),
+  const run=createSidecar({worker:legacyWorker,ctx:{get:k=>services[k]},signal:new AbortController().signal,store,deliver:async(s,id,msg)=>{recipients.push(id);receipts.push(msg)},onAnalysis:e=>events.push(e),
     evidenceFor:({trigger:e})=>{const text=evidenceText??e.data.text,row={id:'e1',kind:'user',text,source:{kind:'user',sessionId:session.id,seq:e.seq,sha256:sha(text)}};return {list:()=>[row],read:()=>row}},...sidecarOptions});
   return {seed,events,calls,stores,reads,receipts,recipients,keys,duringWorker:f=>beforeProposal=f,dbFor:scope=>db.get(keys[scope]),mode:m=>mode=m,save:(text,excerpt)=>{mode='save';proposal=text;quote=excerpt;},rows:scope=>store(keys[scope],false,listCurated)??[],run:(text,hint=routed(),seq=2,overrides={})=>run(session,{type:'user/message',surfaceOp:'append',data:{id:'u'+seq,text,role:'user',source:{kind:'user'},content:[{type:'text',text}]},seq,...overrides},text,keys.project,hint)};
 }

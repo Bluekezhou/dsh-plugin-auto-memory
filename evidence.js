@@ -24,7 +24,7 @@ export function isEvidenceText(kind, text) {
   return !command.test(text.normalize('NFKC')) && safe(text.replace(/`([\p{L}\p{N}_][\p{L}\p{N}_.-]{0,30})`/gu,'$1'));
 }
 
-function assistantExcerpt(text) {
+function assistantExcerpt(text, forReply = false) {
   // A confidentiality label applies to the entire answer; never rescue adjacent
   // lines of credentials or textual reasoning by filtering only their header.
   const normalized = text.normalize('NFKC');
@@ -33,7 +33,7 @@ function assistantExcerpt(text) {
   const finish = () => {
     if (start < 0) return;
     const part = text.slice(start,end), rank = part.length + (/规则|约定|必须|默认|优先|一律|不得|\b(?:rule|must|always|default|prefer)\b/iu.test(part) ? MAX_ITEM : 0);
-    if (rank > score && isEvidenceText('assistant',part)) { best = part; score = rank; }
+    if ((!forReply ? rank > score : !text.slice(end).trim()) && isEvidenceText('assistant',part)) { best = part; score = rank; }
     start = -1;
   };
   const admit = (offset,fragment) => {
@@ -58,7 +58,7 @@ function assistantExcerpt(text) {
   finish(); return best || undefined;
 }
 
-function textOf(m, role, kind) {
+function textOf(m, role, kind, forReply=false) {
   if (!idOK(m?.id) || m.role !== role || m.source?.kind !== kind || m.source.principal !== undefined ||
       !Array.isArray(m.content) || !m.content.length || m.content.length > 32) return;
   let text = '';
@@ -68,7 +68,7 @@ function textOf(m, role, kind) {
     if (typeof block.text !== 'string' || block.text.length + text.length > (role === 'assistant' ? 65536 : MAX_ITEM)) return;
     text += (text ? '\n' : '') + block.text;
   }
-  if (role === 'assistant') return assistantExcerpt(text);
+  if (role === 'assistant') return assistantExcerpt(text,forReply);
   if (Buffer.byteLength(text) <= MAX_ITEM && safe(text)) return text;
 }
 
@@ -103,7 +103,8 @@ function observe(observed, session, e) {
     // An unsafe real human message is still a file-authorization boundary.
     if (!text && e.sourceEventSeqs === undefined && d?.role === 'user' && d.source?.kind === 'user' && d.source.principal === undefined)
       state.rows.set(e.seq, { boundary: true });
-  } else if (e.type === 'assistant/message' && e.sourceEventSeqs === undefined && !d?.interrupted) {
+  } else if (e.type === 'assistant/message' && e.sourceEventSeqs === undefined) {
+    if(d?.interrupted){state.rows.set(e.seq,{assistantBoundary:true});return;}
     kind = 'assistant'; text = textOf(m, 'assistant', 'model');
     // An ineligible last answer must not silently retarget ‘the last reply’ to
     // an older eligible answer. Record the boundary, never its rejected text.
@@ -114,8 +115,18 @@ function observe(observed, session, e) {
     kind = 'tool'; text = textOf(m, 'tool', 'tool');
     if (!text || !toolGrammars.get(call.call).test(text)) return;
   }
-  if (text) state.rows.set(e.seq, { kind, text });
+  if (text) state.rows.set(e.seq, { kind, text, ...(kind==='assistant' && {reply:textOf(m,'assistant','model',true)}) });
 }
+
+// Replay persisted events through exactly the same public-text and tool provenance filters.
+export function createPersistedEvidenceProjector(session) {
+  const state = new WeakMap();
+  return event => {
+    observe(state, session, event);
+    return state.get(session)?.rows.get(event.seq);
+  };
+}
+export {human as directEvidenceText, main as isMainEvidenceSession};
 
 // No arbitrary-path read API. Only exact @mentions in an eligible human task;
 // plain text/project documentation only. No absolute, dot, hidden, config,
@@ -239,8 +250,8 @@ export function createEvidenceCollector() {
       if (!rows || !Number.isSafeInteger(beforeSeq)) return;
       for (let n = beforeSeq - 1; n >= Math.max(0, beforeSeq - WINDOW + 1); n--) {
         const r = rows.get(n);
-        if (r?.assistantBoundary) return;
-        if (r?.kind === 'assistant') return r.text;
+        if (r?.assistantBoundary || r?.boundary || r?.kind==='user') return;
+        if (r?.kind === 'assistant') return r.reply;
       }
     },
     clearEvidence: () => { state = new WeakMap(); },

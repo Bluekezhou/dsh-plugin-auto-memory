@@ -35,7 +35,7 @@ const diagnosticEvent = r => r.stage === 'route' && r.outcome === 'classified' &
 const extractionEvent = r => r.stage === 'maintain' && r.outcome === 'failed' && r.reason === 'model-invalid';
 function validExtraction(d) {
   return plain(d) && Object.keys(d).length === 3 && ['round','action','check'].every(k => Object.hasOwn(d,k)) &&
-    whole(d.round,8) && ['list','read','save','update','skip','clarify','unknown'].includes(d.action) && isInvalidCheck(d.check);
+    whole(d.round,8) && ['list','read','search_session','read_around','save','update','skip','clarify','unknown'].includes(d.action) && isInvalidCheck(d.check);
 }
 function validDiagnostic(d) {
   return plain(d) && failures.includes(d.failure) && Object.keys(d).every(k => {

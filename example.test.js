@@ -11,7 +11,7 @@ import { recallJev } from './jev.js';
 import { scopeKeys } from './scopes.js';
 import { saveCurrent } from './fixtures/unified-model.js';
 
-const dimensions=['maintain','forget','lookup','none','scope_session','scope_project','scope_system','scope_unspecified','guard_private','guard_no_store'];
+const dimensions=['maintain','forget','lookup','none','scope_session','scope_project','scope_system','scope_unspecified','dependent_assent','memory_offer','guard_private','guard_no_store'];
 async function fixture(t,{apiKey='fixture'}={}) {
   const root=mkdtempSync(join(tmpdir(),'dsh-memory-wire-')), store=join(root,'auto-memory');
   for(const name of ['first','second'])mkdirSync(join(root,name));
@@ -87,5 +87,18 @@ test('an implicit decision replying to the assistant reaches JEV with that reply
   await h.say(h.a,'依赖用哪个工具装？',{none:.97});await h.reply(h.a,proposal);
   const [req]=await h.say(h.a,text,{maintain:.95,scope_unspecified:.95});
   assert.deepEqual(req.state,{user_message:text,previous_assistant_message:proposal});
+  assert.deepEqual(h.workers,[text]);
+});
+
+test('same assent: ordinary implementation offer is silent; an affirmed memory offer can proceed',async t=>{
+  const h=await fixture(t),text='可以';
+  // Hold the action/scope scores constant: even an over-optimistic maintain score
+  // must not turn a normal approval into either a write or a confirmation card.
+  const scores={maintain:.62,none:.42,scope_project:.97,dependent_assent:.97};
+  for(const [s,prior,offer] of [[h.a,'我来改记忆插件的代码并运行测试，现在开始吗？',.09],[h.b,'要把本项目发布前跑测试这条约定保存成项目记忆吗？',.95]]) {
+    await h.reply(s,prior);const [r]=await h.say(s,text,{...scores,memory_offer:offer});
+    assert.deepEqual(r.state,{user_message:text,previous_assistant_message:prior});
+    if(offer<.5){assert.deepEqual(h.notices,[]);assert.deepEqual(h.workers,[]);}
+  }
   assert.deepEqual(h.workers,[text]);
 });

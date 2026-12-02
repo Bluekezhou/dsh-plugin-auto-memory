@@ -143,3 +143,14 @@ test('latestAssistant returns only the nearest admitted answer, never an older o
   assert.equal(c.latestAssistant(session, 'x'), undefined);
   c.forgetEvidence(session); assert.equal(c.latestAssistant(session, 3), undefined);
 });
+
+test('confirmation context comes from the visible end of the immediately preceding exchange',()=>{
+  const c=createEvidenceCollector(), session=s();
+  c.observeEvidence(session,assistant(2,'项目命名必须遵守团队约定。\n```js\nx();\n```\n要我现在开始修改吗？'));
+  assert.equal(c.latestAssistant(session,3),'要我现在开始修改吗？');
+  c.observeEvidence(session,user(3,'先等我一下'));assert.equal(c.latestAssistant(session,4),undefined);
+  c.observeEvidence(session,assistant(4,'以后发布前要跑测试，要保存为项目记忆吗？'));assert.match(c.latestAssistant(session,5),/保存/);
+  const interrupted=assistant(5,'等一下');interrupted.data.interrupted=true;c.observeEvidence(session,interrupted);assert.equal(c.latestAssistant(session,6),undefined);
+  c.observeEvidence(session,assistant(6,'要保存这条规则吗？\n```js\nx();\n```'));assert.equal(c.latestAssistant(session,7),undefined);
+  c.observeEvidence(session,assistant(7,'api_key=secret123\n要记录吗？'));assert.equal(c.latestAssistant(session,8),undefined);
+});
