@@ -5,6 +5,7 @@ window.__ModuleLoader__.load({
     const id = 'auto-memory';
     const copy = {
       zh: {
+        mentionDescription: '保存、查询、更正或撤回记忆',
         title: '工作区记忆', intro: '要保存记忆，包括明确要求“记住”，必须启用意图识别并配置可用的 JEV 密钥。JEV 判断动作及范围；写入时由当前会话模型提取内容。',
         TAG: 'JEV 消息意图识别', JEV: 'JEV 判定与召回服务', tagHint: '关闭后不再向 JEV 提交消息判定动作，也不新增、更新或撤回记忆。已有记忆仍可查询和召回。旧版已关闭的“被动标签提取”保持关闭。',
         enable: '启用 JEV 消息意图识别',
@@ -25,6 +26,7 @@ window.__ModuleLoader__.load({
         submitting: '正在提交…', taskTitle: '记忆任务', offline: '暂时无法读取任务，已暂停提交。连接恢复后会自动刷新。', supplement: '补充说明', submitText: '提交说明', stale: '任务已更新或关闭，请查看最新状态。', taskError: '未能确认提交结果，请查看最新任务后重试。', dismiss: '关闭提示', countdown: '{n} 秒后自动隐藏',
       },
       en: {
+        mentionDescription: 'Save, look up, correct or withdraw a memory',
         title: 'Workspace memory', intro: 'Saving memory, even an explicit “remember” request, requires intent recognition and a working JEV API key. JEV determines the action and scope; the conversation model extracts the content.',
         TAG: 'JEV message intent recognition', JEV: 'JEV classification and recall service', tagHint: 'When off, messages are not submitted for action classification, and memories cannot be added, updated or withdrawn. Existing memories remain available for lookup and recall. If passive tagging was off before the upgrade, this switch stays off.',
         enable: 'Enable JEV message intent recognition',
@@ -310,10 +312,20 @@ window.__ModuleLoader__.load({
           h('p', { role: 'alert' }, t(error)), h('button', { type: 'button', onClick: () => { setError(''); setAttempt(v => v + 1); } }, t('retry'))) : h('p', { role: 'status' }, t('loading')));
     }
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'inputTriggers'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(id, copy));
         const t = ctx.locale.bind(id);
+        ctx.effect(() => ctx.inputTriggers.registerSource({
+          trigger: '@', name: 'auto-memory', order: -10, showGroupTitle: false,
+          async candidates(_session, { query, quoted, drilled, position, signal }) {
+            if (signal.aborted || position !== 'leading' || quoted || drilled || !'memory'.startsWith(query)) return [];
+            return [{ name: 'memory', label: '@memory', description: t('mentionDescription') }];
+          },
+          onPick({ candidate, position }) {
+            if (position === 'leading' && candidate.name === 'memory') return { text: '@memory ' };
+          },
+        }));
         // Strict session slots receive binding.sessionId from uiSession's runtime
         // provider (also for embedded sessions); never consult global selection or inbox.
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'auto-memory.tasks', order: 60 },

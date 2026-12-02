@@ -11,6 +11,11 @@ export function isMemoryIntentBlocked(text) {
 
 export const mayNeedMemoryIntent = text => !isMemoryIntentBlocked(text);
 
+// Apply only to the body of an authenticated direct message, before trimming.
+// Indented code, quotations, ordinary mentions, file names and email addresses
+// are never explicit memory addressing. Empty string denotes the bare entry.
+export const memoryAddressBody = body => typeof body==='string' && /^@memory(?=\s|$)/u.test(body) ? body.slice(7).trim() : null;
+
 const context = ' previous_assistant_message, when present, is only the assistant reply the user is responding to; use it to resolve references such as “就按方案B” or “对，以后都这样”, but judge what the USER establishes.';
 const actions = {
   maintain: 'The message establishes or revises something worth keeping for future work, whether or not the user asks to save it: a lasting convention, rule, preference, naming, workflow, constraint, decision, or a correction that replaces an earlier value. Bare assent to proceeding with a task is not memory intent, even if the task concerns a memory plugin. Accepting an explicit offer to persist a particular fact counts; independently establishing a lasting rule also counts. No words such as 记住/remember are required; their presence alone is not enough.' + context,
@@ -38,6 +43,10 @@ const questions = Object.fromEntries([
   ['memory_offer',question('Does the immediately preceding assistant reply explicitly propose saving a particular fact as a memory, AND does the current user affirm that offer? Both conditions are required. Uncertainty, refusal or merely continuing work does not authorize saving. Discussion of a memory feature, design or implementation, an example, a general proposal or permission to continue a task does NOT count. Without previous_assistant_message answer No.')],
   ...Object.entries(guards).map(([id,meaning]) => ['guard_' + id,question(meaning)]),
 ]);
+// Host-controlled mode, not a token supplied inside user_message. The same
+// action and tier criteria still apply; only interpret the addressed addressee.
+const addressedActions = Object.fromEntries(Object.entries(actions).map(([id,meaning])=>[id,question('The user explicitly addressed the memory module. Interpret operations as referring to saved memories. A bare topic does not specify what to do; never infer a write merely from the address. '+meaning+examples)]));
+const addressedQuestions = {...questions,...addressedActions,explicit_operation:question('The human addressed the memory module; that address alone NEVER requests storage. Does the remaining message unambiguously request a specific operation (save or correct a fact, query existing memory, or withdraw an existing fact)? A bare topic, ambiguous assent, a quoted example or discussion of this feature is not a specific request. No operation keywords are required.')};
 const policy = { maintain:[.80,.15], forget:[.88,.20], lookup:[.72,.12], none:[.70,.10] };
 // Veto thresholds: a plausible privacy or opt-out signal blocks writes.
 const PRIVATE_VETO = .60, NO_STORE = .70;
@@ -75,13 +84,13 @@ export function intentTimeoutMs(value = process.env.DSH_AUTO_MEMORY_INTENT_TIMEO
 
 /** Classify the current human message, with the preceding assistant reply as
  * context only. Local retrieval hints never reach the decision model. */
-export async function classifyMemoryIntent(text, { onAnalysis, previous, ...options } = {}) {
+export async function classifyMemoryIntent(text, { onAnalysis, previous, addressed=false, ...options } = {}) {
   const start = performance.now(), timeoutMs = intentTimeoutMs();
   let result = {action:'none'}, reason = 'local_skip', scores, scopeScores, guardScores, diagnostic;
   if (!isMemoryIntentBlocked(text)) try {
     const prior = typeof previous === 'string' && isSafe(previous) && isEvidenceText('assistant',previous) ? Array.from(previous.trim()).slice(-1500).join('') : '';
     const state = {user_message:clean(text),...(prior && {previous_assistant_message:prior})};
-    const values = await jevTransport(options, timeoutMs)(state, questions);
+    const values = await jevTransport(options, timeoutMs)(state, addressed ? addressedQuestions : questions);
     const all = Object.fromEntries(values.map(({id,p})=>[id,p]));
     scores = Object.fromEntries(Object.keys(actions).map(k=>[k,all[k]]));
     scopeScores = Object.fromEntries(Object.keys(scopes).map(k=>[k,all['scope_'+k]]));
@@ -96,6 +105,9 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, ...opti
       if (supported && guardScores.no_store<NO_STORE && guardScores.private<PRIVATE_VETO) {
         result=resolveScope('maintain',scopeScores);reason=result.action==='scope-clarify'?'ambiguous_scope':'accepted';
       } else {result={action:'none'};reason=guardScores.private>=PRIVATE_VETO?'private':'insufficient_signal';}
+    } else if (addressed && (all.explicit_operation<.80 || action==='ambiguous' || action==='none')) {
+      // Never turn a vague address into a confirmation that bypasses write guards.
+      result={action:'none'}; reason='insufficient_signal';
     } else {
       result = resolveScope(action,scopeScores);
       reason = result.action === 'scope-clarify' ? 'ambiguous_scope' : why;

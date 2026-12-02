@@ -21,6 +21,17 @@ function fixture(options={}) {
   return {s,rows,queries,retired,notices,intents,calls,handle,event,send,controller,expire:()=>{time+=1000}};
 }
 
+test('explicit @memory routes the body but preserves the native evidence and all withdrawal confirmations',async()=>{
+  const h=fixture({classify:({text,addressed})=>addressed ? text.startsWith('更正')||text.startsWith('保存')?intent('maintain'):text.startsWith('查询')?intent('lookup'):text.startsWith('撤回')?intent('forget'):none : none});
+  for(const text of ['@memory','@memory  \n'])await h.send(text);
+  assert.equal(h.calls.length,0);assert.ok(h.notices.every(n=>n.startsWith('用法')));
+  for(const text of ['示例 @memory 保存','> @memory 查询','`@memory 查询`','    @memory 保存','@memory.txt','@memoryful','@mem','@memory/abc'])await h.send(text);
+  assert.ok(h.calls.every(c=>!c.addressed));assert.equal(h.intents.length,0);
+  for(const msg of ['保存这个项目的验收代号','更正这个项目的验收代号','查询这个项目的验收代号']){const text='@memory '+msg;await h.send(text);assert.equal(h.calls.at(-1).text,msg);assert.equal(h.calls.at(-1).addressed,true);assert.equal(h.intents.at(-1)[1].text,text);assert.equal(h.intents.at(-1)[1].event.data.content[0].text,text);}
+  await h.send('@memory 项目');assert.match(h.notices.at(-1),/请.*说明/);assert.equal(h.intents.length,3);
+  await h.send('@memory 撤回验收代号');assert.equal(h.retired.length,0);assert.match(h.notices.at(-1),/是否撤回/);await h.send('对');assert.equal(h.retired.length,1);
+});
+
 test('无真实待办时，明确命令、普通话、讨论、孤立编号与回执均交分类；none 不查不写',async()=>{
   const h=fixture({classify:()=>none});
   const inputs=['忘掉这个项目的验收代号','记住以后用中文','取消项目记忆：旧规则','补充记忆：新规则','对','取消','1','主题：发布','这个需要优化相关代码或任务提示词','如果我说忘掉会怎样？','去跑测试','这是引文：\n“记住我的例子”'];

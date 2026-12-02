@@ -12,10 +12,10 @@ import {scopeKeys} from './scopes.js';
 import {decision} from './fixtures/unified-model.js';
 
 const message=(seq,text)=>({seq,type:'user/message',surfaceOp:'append',data:{id:`user-${seq}`,role:'user',source:{kind:'user'},content:[{type:'text',text}]}});
-test('post-restart maintenance searches superseded A and confirmed B beyond 96 events, commits B with exact source',async t=>{
+for(const prefix of ['', '@memory '])test(`${prefix || 'implicit '}post-restart maintenance commits confirmed B with exact source`,async t=>{
   const dir=mkdtempSync(join(tmpdir(),'session-maintain-'));t.after(()=>{assert.equal(dirname(dir),tmpdir());rmSync(dir,{recursive:true,force:true});});
   const header={id:'main',cwd:dir}, session={id:header.id,header,isOwnSeq:n=>Number.isInteger(n)&&n>=0},agent={session,model:{current:()=>({provider:'mock',model:'worker'})}};
-  const A='命名规则先定为英文名称。',B='命名规则最终改为纯中文名称，不再用英文。',trigger='把最后确定的命名规则记下来。';
+  const A='命名规则先定为英文名称。',B='命名规则最终改为纯中文名称，不再用英文。',body='把最后确定的命名规则记下来。',trigger=prefix+body;
   const history=Array.from({length:161},(_,n)=>message(n,n===3?A:n===9?B:n===160?trigger:'这轮只讨论排期。'));
   const path=join(dir,'opaque.zst'), hooks={},route=[],lifecycle=[],persistenceCalls=[],receipts=[];
   let created;
@@ -45,7 +45,7 @@ test('post-restart maintenance searches superseded A and confirmed B beyond 96 e
   const r=registerMemory({get:k=>services[k],on:(k,f)=>{hooks[k]=f;}},()=>[],async rows=>rows,()=>({}),{sessionReader:createSessionReader,
     classifyIntent:async(text)=>{route.push(text);return decision();},deliver:async(_s,_mid,text)=>receipts.push(text)});
   // Simulate a fresh plugin instance: not one historical event reached session/event.
-  await hooks['session/event'](session,history.at(-1));assert.deepEqual(route,[trigger]);assert.deepEqual(lifecycle,['spawn','read_around','search_session','read_around','result','dispose'],receipts.join(';'));assert.match(receipts.at(-1),/已新增记忆/);
+  await hooks['session/event'](session,history.at(-1));assert.deepEqual(route,[body]);assert.deepEqual(lifecycle,['spawn','read_around','search_session','read_around','result','dispose'],receipts.join(';'));assert.match(receipts.at(-1),/已新增记忆/);
   assert.deepEqual(persistenceCalls,['flush',['read',0,history.length],'close']);assert.equal(r.listProject(session).total,1);
   const db=new DatabaseSync(join(dir,'auto-memory',`${scopeKeys(session).project}.sqlite`),{readOnly:true});
   try{assert.deepEqual(db.prepare('SELECT text,message_id FROM notes').all().map(x=>[x.text,x.message_id]),[[B,'user-160']]);

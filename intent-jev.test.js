@@ -39,6 +39,17 @@ test('all eligible text, including code, URLs, privacy words, opt-outs and unsee
   assert.equal(requests.length,samples.length);
 });
 
+test('explicit address does not supply an operation, scope, or consent to override safeguards',async t=>{
+  let v;const {requests,options}=await endpoint(t,(_b,r)=>r.end(JSON.stringify(answers(v))));
+  const classify=(text,operation,action='maintain',g=quiet)=>{v={...values(axis(ids,action),axis(scopes,'project'),g),explicit_operation:operation};return classifyMemoryIntent(text,{...options,addressed:true});};
+  assert.deepEqual(await classify('发布规则',.15),{action:'none'});
+  for(const a of ['maintain','forget','lookup'])assert.deepEqual(await classify('明确请求',.95,a),{action:a,scope:'project',scopeSource:'explicit'});
+  assert.deepEqual(await classify('禁止记录',.95,'maintain',{private:.01,no_store:.99}),{action:'no-store'});
+  assert.deepEqual(await classify('保存个人隐私',.95,'maintain',{private:.99,no_store:.01}),{action:'none'});
+  assert.deepEqual(await classify('密码是abc123',.95),{action:'none'});assert.equal(requests.length,6);
+  assert.ok(requests.every(r=>Object.keys(r.body.questions).length===13 && r.body.questions.explicit_operation));
+});
+
 test('only empty input and credential values stay local',async t=>{
   const {requests,options}=await endpoint(t,(_b,r)=>r.end());
   for(const txt of [undefined,'','【来自飞书】\n\n','记住项目代号\nａｐｉ＿ｋｅｙ＝demo','以后密码是abc123','部署用 ghp_0123456789abcdef','甲'.repeat(16001)]){

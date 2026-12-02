@@ -1,4 +1,4 @@
-import { mayNeedMemoryIntent } from './intent-jev.js';
+import { mayNeedMemoryIntent, memoryAddressBody } from './intent-jev.js';
 import { isSafe } from './engine.js';
 
 const names = { session: '会话', project: '项目', system: '系统' };
@@ -66,10 +66,13 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
     const channel = channelOf(session,event);
     if (!channel || (channel === 'web' && feishu.test(input))) return false;
     const body = input.replace(feishu,'');
-    const prevState = prev?.channel === channel && prev.until > now() ? prev : null;
+    const addressedBody=memoryAddressBody(body);
+    if(addressedBody!==null)tasks.delete(session); // An explicit request never answers a pending confirmation.
+    if(addressedBody===''){await deliver(session,m.id,'用法：@memory 后写明要保存、更正、查询或撤回的内容。例如：@memory 查询本项目的发布规则。未执行操作。');return true;}
+    const prevState = addressedBody===null && prev?.channel === channel && prev.until > now() ? prev : null;
     const admit = () => states.get(session) === turn;
     if (!mayNeedMemoryIntent(body)) return true;
-    return advance(prevState,body.trim(),null);
+    return advance(prevState,addressedBody??body.trim(),null);
 
     async function advance(state,text,ticket) {
       const currentTurn = () => (ticket ? tasks.get(session) === ticket && ticket.until > now() : admit()) && !signal?.aborted && eligible(session,event);
@@ -174,11 +177,14 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
         if (ticket) return false; // Task replies never become new classification inputs.
         let previous;
         try { previous = contextOf(session,event); } catch { /* optional context */ }
-        try { result = await classify?.({text,topic:state?.hint,channel:channel === 'web' ? 'web' : 'feishu',mid:m.id,...(typeof previous === 'string' && previous && {previous})}); }
+        try { result = await classify?.({text,...(addressedBody!==null&&{addressed:true}),topic:state?.hint,channel:channel === 'web' ? 'web' : 'feishu',mid:m.id,...(typeof previous === 'string' && previous && {previous})}); }
         catch { /* unavailable: no writes, no fallback */ }
         if (!alive()) {
           if (result?.action === 'maintain') observe('maintain','skipped',{action:'maintain',reason:'stale',path:'semantic'});
           return true;
+        }
+        if(addressedBody!==null && (!result || ['none','ambiguous','unavailable'].includes(result.action))){
+          await tell(result?.action==='unavailable'||!result?'记忆意图判定不可用，未执行操作。':'未执行操作。请在 @memory 后说明是保存、更正、查询还是撤回，以及具体内容。');return true;
         }
         if (!result) return true;
         // Store at most a literal topic, never an invented referent or the value/history.

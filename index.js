@@ -16,6 +16,7 @@ import {createScopedReader} from './scoped-reader.js';
 import {createRecallTriggers,registerQueryMemory} from './recall-triggers.js';
 import {installRestore} from './restore.js';
 import {createIntentRouter,lookupTerms} from './intent-route.js';
+import {memoryAddressBody} from './intent-jev.js';
 import {createIntentAnalysis} from './intent-analysis.js';
 
 const source = 'auto-memory';
@@ -116,7 +117,8 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
             }
           }catch{analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'handoff-error'});if(current())await deliver(session,replyId,'本次记忆交接失败，未能确认保存结果。');}
         }else if(result.action==='lookup'){
-          const {list,term}=lookupTerms(input.replace(/^【来自飞书】\s*/u,''),result.topic);
+          const queryBody=input.replace(/^【来自飞书】\r?\n\r?\n/u,'');
+          const {list,term}=lookupTerms(memoryAddressBody(queryBody)??queryBody,result.topic);
           try{
             const page=reader.listScope(session,scope,{contains:list?'':term});
             const msg=page.total?'记忆查询结果：\n'+page.rows.slice(0,8).map(r=>`【${{session:'会话',project:'项目',system:'系统'}[r.scope]}】${r.text}`).join('\n')+(page.total>8?'\n仅展示前 8 条。':''):'没有找到匹配的记忆。';
@@ -138,6 +140,8 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
       const admitted = new Set(decision.messages.filter(humanText).map(m => m.id));
       const users = payload.step===1 ? payload.messages.filter(m => humanText(m) && admitted.has(m.id)) : [];
       const session=payload.agent?.session;
+      // A bare entry requests local usage, never a recall query.
+      if(users.length && users.every(m=>memoryAddressBody(humanText(m).replace(/^【来自飞书】\r?\n\r?\n/u,''))===''))return decision;
       // Once JEV judged the latest input a prospective opt-out, skip recall too.
       if(!scopeKeys(session)?.project || noCapture.has(session))return decision;
       const query=triggers.select(session,{userQuery:users.length?users.map(humanText).join('\n'):undefined});

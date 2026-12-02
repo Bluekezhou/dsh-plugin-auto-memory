@@ -10,17 +10,30 @@ test('settings typography follows the native title, body and hint hierarchy', ()
   assert.match(src, /\.dsh-memory-settings small,\.dsh-memory-settings \.hint\{[^}]*font:var\(--dsw-font-xxs-12\)/);
 });
 const snapshot = { TAG: { mode: 'follow' }, JEV: { baseUrl: 'https://example.org/v1', model: 'model', hasApiKey: true } };
-function mount(fetch, react = {}, page) {
+function mount(fetch, react = {}, page, source = () => {}) {
   let module, entry, words;
   vm.runInNewContext(src, { window: { __ModuleLoader__: { load: value => { module = value; } } }, fetch, AbortController });
   assert.equal(module.id, 'dsh-plugin-auto-memory');
   module.factory(name => { assert.equal(name, 'react'); return react; }).apply({
-    effect: fn => fn(), locale: { register: (_, dict) => { words = dict; }, bind: () => key => words.zh[key] },
+    inputTriggers:{registerSource:source}, effect: fn => fn(), locale: { register: (_, dict) => { words = dict; }, bind: () => key => words.zh[key] },
     slots: { inject: (slot, fn) => { if (slot === 'settings.section') fn(); }, register: (opts, component) => { entry = opts; page?.(component); } },
   });
   assert.equal(entry.name, 'settings.section'); assert.equal(entry.label(), '工作区记忆');
   return entry.inject().call;
 }
+test('leading @mem offers an additive plain-text completion without claiming file paths or submit', async () => {
+  let src; mount(()=>assert.fail('completion should be local'),{},undefined,s=>{src=s;});
+  const opts={position:'leading',quoted:false,drilled:false,signal:new AbortController().signal};
+  const list=(query,extra)=>src.candidates({sessionId:'demo'},{...opts,query,...extra});
+  assert.equal(src.trigger,'@'); assert.ok(src.order<0);
+  for(const q of ['', 'mem','memory']) {
+    const [candidate]=await list(q); assert.equal(candidate.name,'memory');
+    assert.equal(candidate.description,'保存、查询、更正或撤回记忆');
+    assert.equal(src.onPick({candidate,position:'leading',via:'menu',action:'pick'}).text,'@memory ');
+  }
+  for(const [query,extra] of [['memo.md'],['mem/file'],['mem',{position:'inline'}],['mem',{quoted:true}],['mem',{drilled:true}],['mem',{signal:AbortSignal.abort()}]]) assert.equal((await list(query,extra)).length,0);
+  for(const hook of ['matchSpace','matchEnter','lexicon','codec','openReference']) assert.equal(src[hook],undefined);
+});
 test('settings read is same-origin, uncached, and projects only public fields', async () => {
   const read = mount(async (url, opts) => {
     assert.equal(url, '/api/auto-memory/settings'); assert.equal(opts.method, 'GET'); assert.equal(opts.credentials, 'same-origin');
@@ -149,7 +162,7 @@ function taskFixture(fetch, realTime=false, language='zh', {clock=performance, s
     useState(initial) { const index = cursor++, local = states; if (!(index in local)) local[index] = initial;
       return [local[index], value => { local[index] = typeof value === 'function' ? value(local[index]) : value; }]; },
     useRef(initial) { return react.useState({ current:initial })[0]; }, useEffect(fn) { setup = fn; } };
-  module.factory(() => react).apply({ effect:fn=>fn(), locale:{register:(_,dict)=>words=dict,bind:()=>k=>k==='countdown'?words[language][k]:k}, slots:{inject:(n,f)=>{if(n==='conversation.input.dock') f();},register:(opts,fn)=>{Dock=fn;}} });
+  module.factory(() => react).apply({ inputTriggers:{registerSource:()=>{}}, effect:fn=>fn(), locale:{register:(_,dict)=>words=dict,bind:()=>k=>k==='countdown'?words[language][k]:k}, slots:{inject:(n,f)=>{if(n==='conversation.input.dock') f();},register:(opts,fn)=>{Dock=fn;}} });
   const legacy = { useProjection() { throw Error('legacy notice read'); } };
   assert.equal(Dock(legacy), null);
   const mounted = Dock({...legacy,sessionId:'embed:B'}); assert.equal(mounted.props.key,'embed:B');
