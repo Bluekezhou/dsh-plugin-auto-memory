@@ -30,7 +30,7 @@ test('all eligible text, including code, URLs, privacy words, opt-outs and unsee
     assert.equal(mayNeedMemoryIntent(text),true,text);
     const decision=await classifyMemoryIntent(text,{...options,history:'NOT SENT',topic:'私密主题',onAnalysis:m=>{metrics=m;}});
     assert.deepEqual(decision,action==='none'?{action}:{action,scope:'project',scopeSource:'default'});
-    assert.deepEqual(metrics,{...decision,policy:'intent-v2',scores:aa,scopeScores:ss,guardScores:quiet,reason:'accepted',elapsedMs:metrics.elapsedMs});
+    assert.deepEqual(metrics,{...decision,policy:'intent-v2',scores:aa,scopeScores:ss,guardScores:quiet,assentScores:{dependent_assent:.01,memory_offer:.01},reason:'accepted',elapsedMs:metrics.elapsedMs});
     assert.ok(metrics.elapsedMs>=0);
     const {body,path,method,auth}=requests.at(-1);assert.equal(path,'/v1/systemone');assert.equal(method,'POST');assert.equal(auth,'Bearer fixture-only');
     assert.equal(body.model,'test-jev');assert.deepEqual(body.state,{user_message:txt});assert.deepEqual(Object.keys(body.questions),[...ids,...scopes.map(k=>'scope_'+k),'dependent_assent','memory_offer',...guards.map(k=>'guard_'+k)]);
@@ -41,13 +41,47 @@ test('all eligible text, including code, URLs, privacy words, opt-outs and unsee
 
 test('explicit address does not supply an operation, scope, or consent to override safeguards',async t=>{
   let v;const {requests,options}=await endpoint(t,(_b,r)=>r.end(JSON.stringify(answers(v))));
-  const classify=(text,operation,action='maintain',g=quiet)=>{v={...values(axis(ids,action),axis(scopes,'project'),g),explicit_operation:operation};return classifyMemoryIntent(text,{...options,addressed:true});};
-  assert.deepEqual(await classify('发布规则',.15),{action:'none'});
+  const op={maintain:'op_save',forget:'op_withdraw',lookup:'op_read_only'};
+  const ops=(top,a)=>Object.fromEntries(Object.entries(op).map(([k,id])=>[id,k===a?top:.05]));
+  const classify=(text,operation,action='maintain',g=quiet,generic=action)=>{v={...values(axis(ids,generic),axis(scopes,'project'),g),...ops(operation,action)};return classifyMemoryIntent(text,{...options,addressed:true});};
+  assert.deepEqual(await classify('发布规则',.15,'maintain',quiet,'none'),{action:'none'});
   for(const a of ['maintain','forget','lookup'])assert.deepEqual(await classify('明确请求',.95,a),{action:a,scope:'project',scopeSource:'explicit'});
+  // Live JEV scores an explicit “保存：…” about a workflow rule as none≈.85; the address must still save it.
+  assert.deepEqual(await classify('保存：安装插件前先审查源码',.92,'maintain',quiet,'none'),{action:'maintain',scope:'project',scopeSource:'explicit'});
   assert.deepEqual(await classify('禁止记录',.95,'maintain',{private:.01,no_store:.99}),{action:'no-store'});
   assert.deepEqual(await classify('保存个人隐私',.95,'maintain',{private:.99,no_store:.01}),{action:'none'});
-  assert.deepEqual(await classify('密码是abc123',.95),{action:'none'});assert.equal(requests.length,6);
-  assert.ok(requests.every(r=>Object.keys(r.body.questions).length===13 && r.body.questions.explicit_operation));
+  assert.deepEqual(await classify('密码是abc123',.95),{action:'none'});assert.equal(requests.length,7);
+  let m;v={...values(axis(ids,'none'),axis(scopes,'unspecified')),op_save:.72,op_withdraw:.03,op_read_only:.59};
+  assert.deepEqual(await classifyMemoryIntent('保存：发布前跑测试',{...options,addressed:true,onAnalysis:x=>{m=x;}}),{action:'none'});
+  assert.equal(m.addressed,true);assert.equal(m.reason,'close_scores');assert.deepEqual(m.operationScores,{save:.72,withdraw:.03,read_only:.59});
+  v={...values(axis(ids,'none'),axis(scopes,'unspecified')),op_save:.05,op_withdraw:.03,op_read_only:.10};
+  await classifyMemoryIntent('发布规则',{...options,addressed:true,onAnalysis:x=>{m=x;}});assert.equal(m.reason,'insufficient_signal');
+  v={...values(axis(ids,'none'),axis(scopes,'project')),op_save:.70,op_withdraw:.62,op_read_only:.05};
+  assert.deepEqual(await classifyMemoryIntent('那个约定不用记了',{...options,addressed:true,onAnalysis:x=>{m=x;}}),{action:'forget',scope:'project',scopeSource:'explicit'});assert.equal(m.reason,'safer_operation');
+  v={...values(axis(ids,'none'),axis(scopes,'project')),dependent_assent:.9,op_save:.05,op_withdraw:.03,op_read_only:.05};
+  await classifyMemoryIntent('好的',{...options,addressed:true,onAnalysis:x=>{m=x;}});assert.equal(m.reason,'dependent_assent');assert.equal(m.assentScores.dependent_assent,.9);
+  // Live 20:07 case: a standing rule given mid-task reads as assent (.88), but @memory already asked to save it.
+  v={...values(axis(ids,'none'),axis(scopes,'project')),dependent_assent:.88,op_save:.74,op_withdraw:.03,op_read_only:.07};
+  assert.deepEqual(await classifyMemoryIntent('发版没问题就自动往下走，有问题停下来问我',{...options,addressed:true}),{action:'maintain',scope:'project',scopeSource:'explicit'});
+  v={...values(axis(ids,'none'),axis(scopes,'project'),{private:.9,no_store:.02}),dependent_assent:.88,op_save:.9,op_withdraw:.03,op_read_only:.07};
+  assert.deepEqual(await classifyMemoryIntent('保存我的住址',{...options,addressed:true}),{action:'none'});
+  v={...values(axis(ids,'maintain'),axis(scopes,'project')),dependent_assent:.88,memory_offer:.01};
+  assert.deepEqual(await classifyMemoryIntent('好的，就这样',options),{action:'none'});
+  requests.splice(7);
+  assert.ok(requests.every(r=>Object.keys(r.body.questions).length===15 && Object.values(op).every(id=>r.body.questions[id]) && !r.body.questions.explicit_operation));
+});
+
+test('addressed operations: a save needs a clear margin, withdrawal and lookup win ties with a write',async()=>{
+  const {decideAddressed}=await import('./intent-jev.js');
+  const d=(op_save,op_withdraw,op_read_only,lookup=0)=>decideAddressed({op_save,op_withdraw,op_read_only,lookup});
+  assert.equal(d(.75,.03,.08,.40),'maintain');
+  assert.equal(d(.66,.77,.06,.51),'forget');
+  assert.equal(d(.04,.02,.40,.80),'lookup');
+  assert.equal(d(.31,.04,.17,.49),'none');
+  assert.equal(d(.70,.02,.05,.60),'lookup');
+  assert.equal(d(.72,.02,.05,.59),'none');
+  assert.equal(d(.72,.65,.05),'forget');
+  assert.equal(d(NaN,.9,.9),'none');
 });
 
 test('only empty input and credential values stay local',async t=>{

@@ -9,6 +9,9 @@ export const POLICY = 'intent-v2';
 export const SCOPE_KEYS = Object.freeze(['session', 'project', 'system', 'unspecified']);
 export const SCORE_KEYS = Object.freeze(['maintain', 'forget', 'lookup', 'none']);
 export const GUARD_KEYS = Object.freeze(['private', 'no_store']);
+// Explicit @memory operation axes and the assent axes; both are vetoes or deciders worth auditing.
+export const OPERATION_KEYS = Object.freeze(['save', 'withdraw', 'read_only']);
+export const ASSENT_KEYS = Object.freeze(['dependent_assent', 'memory_offer']);
 const OUTCOMES = {
   route: ['fast-path', 'filtered', 'classified', 'busy', 'interrupted'],
   classify: ['classified', 'failed', 'filtered'],
@@ -25,7 +28,7 @@ const ENUMS = {
 export const validPair = (stage, outcome) => typeof stage === 'string' && Object.hasOwn(OUTCOMES, stage) && OUTCOMES[stage].includes(outcome);
 const whole = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
 const plain = x => x !== null && typeof x === 'object' && !Array.isArray(x);
-const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify', 'no-store'], reason: [...ENUMS.reason, 'ambiguous_scope', 'private', 'no_store'],
+const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify', 'no-store'], reason: [...ENUMS.reason, 'ambiguous_scope', 'private', 'no_store', 'dependent_assent', 'safer_operation'],
   intent: ['maintain', 'forget', 'lookup'], scope: SCOPE_KEYS, scopeSource: ['explicit', 'default', 'uncertain', 'confirmed'] };
 const validScores = (x, keys) => plain(x) && keys.every(k => Object.hasOwn(x, k) && Number.isFinite(x[k]) && x[k] >= 0 && x[k] <= 1);
 const numeric = { count: 1000000, elapsedMs: 86400000 };
@@ -60,9 +63,11 @@ export function validRecord(r) {
     if (k === 'root') return isRef(r.root);
     if (k === 'extraction') return v2 && extractionEvent(r) && validExtraction(r.extraction);
     if (k === 'diagnostic') return v2 && diagnosticEvent(r) && validDiagnostic(r.diagnostic);
+    if (k === 'addressed') return v2 && r.addressed === true && r.stage === 'route' && r.outcome === 'classified';
     if (Object.hasOwn(enums, k)) return enums[k].includes(r[k]);
     if (Object.hasOwn(numeric, k)) return whole(r[k], numeric[k]);
-    const keys = k === 'scores' ? SCORE_KEYS : v2 && k === 'scopeScores' ? SCOPE_KEYS : v2 && k === 'guardScores' && r.scores ? GUARD_KEYS : null;
+    const keys = k === 'scores' ? SCORE_KEYS : v2 && k === 'scopeScores' ? SCOPE_KEYS : v2 && k === 'guardScores' && r.scores ? GUARD_KEYS :
+      v2 && k === 'assentScores' && r.scores ? ASSENT_KEYS : v2 && k === 'operationScores' && r.scores && r.addressed === true ? OPERATION_KEYS : null;
     return keys !== null && validScores(r[k], keys) && Object.keys(r[k]).length === keys.length;
   });
 }
@@ -92,6 +97,7 @@ export function createIntentAnalysis(ctx) {
       if (!r.ref) return;
       const root = ref(input.rootMid);
       if (root) r.root = root;
+      if (input.addressed === true && stage === 'route' && outcome === 'classified') r.addressed = true;
       for (const [k, vals] of Object.entries(V2_ENUMS)) if (vals.includes(input[k])) r[k] = input[k];
       if (!r.path && stage === 'route') r.path = ({ 'fast-path': 'fast-path', classified: 'semantic' })[outcome];
       if (!r.action && ['maintain','lookup'].includes(stage)) r.action = stage;
@@ -101,6 +107,8 @@ export function createIntentAnalysis(ctx) {
         r.scores = Object.fromEntries(SCORE_KEYS.map(k => [k, input.scores[k]]));
         r.scopeScores = Object.fromEntries(SCOPE_KEYS.map(k => [k, input.scopeScores[k]]));
         if (validScores(input.guardScores, GUARD_KEYS)) r.guardScores = Object.fromEntries(GUARD_KEYS.map(k => [k, input.guardScores[k]]));
+        if (validScores(input.assentScores, ASSENT_KEYS)) r.assentScores = Object.fromEntries(ASSENT_KEYS.map(k => [k, input.assentScores[k]]));
+        if (input.addressed === true && validScores(input.operationScores, OPERATION_KEYS)) r.operationScores = Object.fromEntries(OPERATION_KEYS.map(k => [k, input.operationScores[k]]));
       }
       if (extractionEvent(r) && validExtraction(input.extraction)) {
         const {round,action,check} = input.extraction;

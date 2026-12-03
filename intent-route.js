@@ -54,7 +54,7 @@ export function createIntentRouter({optionsFor,signal,analysis,classifier=classi
       const key=action==='lookup'?term:subject;
       return {...result,...(key?{topic:key}:{})};
     }catch{
-      record({mid,stage:'route',outcome:'classified',action:'unavailable',reason:signal?.aborted?'aborted':'service_unavailable',
+      record({mid,stage:'route',outcome:'classified',action:'unavailable',...(addressed&&{addressed:true}),reason:signal?.aborted?'aborted':'service_unavailable',
         diagnostic:{failure:signal?.aborted?'aborted':readingSettings?'configuration':'unknown'}});
       return {action:'unavailable'};
     }

@@ -109,6 +109,14 @@ journalctl --user -u dsh.service --since '24 hours ago' -o cat --no-pager | node
 
 使用 systemd journal 的主机可运行 `journalctl --since today -o cat -g '\[memory-intent\]'`。分类失败仍保留 `reason`；新版 `diagnostic.failure` 区分 `timeout`（本地期限耗尽）、`aborted`（调用方取消）、`http`（见 `httpStatus`）、`network`（没有可用 HTTP 响应）、`invalid_response`、`configuration` 和 `unknown`。`model`、`host` 来自该次调用的配置，仅记录安全标识；不会输出密钥、完整 URL、正文或原始异常。`timeoutMs` 是配置的期限，`elapsedMs` 是实际耗时，耗时接近期限不等于确认超时。旧记录无法反推具体故障。将上述命令的输出传给 `node intent-report.js` 可查看 `byJevFailure` 和 `byJevHttpStatus` 汇总。
 
+### 排查 `@memory` 未执行
+
+显式 `@memory` 请求的 `route/classified` 记录带 `"addressed":true` 和 `operationScores`（`save` 保存、`withdraw` 撤回、`read_only` 只读查询），操作由这三项决定，通用的 `scores.none` 不参与。三项都低于 0.60 时 `reason` 为 `insufficient_signal`。保存领先第二名不足 0.15、第二名又低于 0.60 时为 `close_scores`。保存与撤回或查询接近时改走后两者，`reason` 为 `safer_operation`：撤回执行前要确认，查询只读。每条带分数的记录还有 `assentScores`（`dependent_assent`、`memory_offer`）；因单纯附和被拒时 `reason` 为 `dependent_assent`。`intent-report.js` 的 `addressed` 字段按动作、原因和操作分数分布汇总显式请求，`assentHistogram` 汇总附和分数。
+
+```sh
+journalctl --user --since today -o cat -g '"addressed":true' --no-pager
+```
+
 ### 定位提取回执中的 `invalid`
 
 如果宿主日志进入用户级 systemd journal，可用 `journalctl --user --since today -o cat -g '"extraction":'` 找到具体拒绝事件；再按该事件的 `ref` 查同一次请求的分类与维护记录。若不是 systemd 启动，请在宿主日志中搜索 `[memory-intent]`。例如 `"extraction":{"round":3,"action":"save","check":"quote-not-found"}` 表示第 3 轮保存时引文不是已读来源中的连续原文。`source-not-read` 是引用未读取来源，`read-not-listed` 是读取目录外编号，`update-target-mismatch` 是更新目标或版本不匹配。轮次从 1 开始，0 表示模型调用前的输入检查。汇总报告的 `byExtractionCheck` 按拒绝原因计数。保留原回执和失败事件，不记录逐轮模型对话、原文、引文或来源编号；旧日志不能补出这些诊断。
@@ -118,6 +126,11 @@ Web 会话中的保存确认、范围和来源选择卡从显示时开始倒数 
 同一会话同一时间只保留一个待回答的提示：新提示出现时，较早消息里尚未回答的提示会被收回，不再显示失效的按钮。提示的有效期与对应对话步骤一致（撤回、范围和保存确认 5 分钟，取证来源选择 15 分钟），过期后从列表消失。已自动收起的提示在切换会话、界面重绘或刷新页面后不会重新出现（刷新后的记录保存在浏览器标签页的 sessionStorage 中）。
 
 在某个会话里取消不确定的保存或查询提示（保存确认、全局保存确认、选择范围、选择动作）后，30 分钟内同一会话不再弹出同类不确定提示，日志记为 `selection/suppressed`。明确判定的保存、查询以及撤回确认不受影响。
+
+## v0.6.2 · 2026-12-03
+
+- 修复：`@memory` 后写明的长期规则（如「每次安装插件前先审查源码」「发版没问题就自动往下走」）被回复「未执行操作」。显式寻址改由保存、撤回、只读查询三项独立判定，不再受通用「无记忆意图」分数和「仅是附和」判定否决；保存需明显领先，与撤回或查询接近时改走后两者。隐私与「不要记录」保护不变，单独的「好的」「继续」仍不执行。
+- 日志：显式请求的分类记录增加 `addressed`、`operationScores`，带分数的记录增加 `assentScores`；`reason` 新增 `dependent_assent`、`safer_operation`。`intent-report.js` 新增 `addressed` 与 `assentHistogram` 汇总。无需迁移已有记忆或配置。
 
 ## v0.6.1 · 2026-12-02
 

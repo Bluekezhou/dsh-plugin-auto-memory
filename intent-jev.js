@@ -46,7 +46,30 @@ const questions = Object.fromEntries([
 // Host-controlled mode, not a token supplied inside user_message. The same
 // action and tier criteria still apply; only interpret the addressed addressee.
 const addressedActions = Object.fromEntries(Object.entries(actions).map(([id,meaning])=>[id,question('The user explicitly addressed the memory module. Interpret operations as referring to saved memories. A bare topic does not specify what to do; never infer a write merely from the address. '+meaning+examples)]));
-const addressedQuestions = {...questions,...addressedActions,explicit_operation:question('The human addressed the memory module; that address alone NEVER requests storage. Does the remaining message unambiguously request a specific operation (save or correct a fact, query existing memory, or withdraw an existing fact)? A bare topic, ambiguous assent, a quoted example or discussion of this feature is not a specific request. No operation keywords are required.')};
+// Under an explicit address the generic `none` axis is miscalibrated (an
+// explicit “保存：…” scores none≈.85 because the subject is a workflow rule),
+// so the operation is chosen by mutually exclusive operation questions instead.
+const addressedOperation = meaning => question('The user explicitly addressed the memory module; that address alone never requests any operation. ' + meaning);
+const operations = {
+  save: addressedOperation('Does the user want something stored or updated as memory: a stated rule, convention, preference, decision or corrected value? Stating a lasting rule counts even without a save verb. Reading, listing or removing is NOT saving; a bare topic word or a question about the feature is NOT saving.'),
+  withdraw: addressedOperation('Does the user want an existing saved memory removed or retired, without storing a replacement? Asking to save, correct or replace a value is NOT removal; reading or listing is NOT removal.'),
+  read_only: addressedOperation('Does the user only want to read, search or list existing saved memories, without saving, correcting or removing anything?'),
+};
+const addressedQuestions = {...questions,...addressedActions,...Object.fromEntries(Object.entries(operations).map(([id,q])=>['op_'+id,q]))};
+const OP_MIN = .60, SAVE_MARGIN = .15;
+// Only a write needs a clear margin; withdrawal is confirmed before it changes
+// anything and lookup is read-only, so they win any tie with a write.
+function addressedDecision(all) {
+  const ops = {maintain:all.op_save, forget:all.op_withdraw, lookup:Math.max(all.op_read_only,all.lookup)};
+  if (!Object.values(ops).every(p => Number.isFinite(p))) return ['none','insufficient_signal'];
+  const [[id,top],[next_id,next]] = ranked(ops);
+  if (top < OP_MIN) return ['none','insufficient_signal'];
+  if (id === 'maintain' && top-next+epsilon < SAVE_MARGIN) return next >= OP_MIN ? [next_id,'safer_operation'] : ['none','close_scores'];
+  return [id,'accepted'];
+}
+export const decideAddressed = all => addressedDecision(all)[0];
+export const OPERATION_KEYS = Object.freeze(Object.keys(operations));
+export const ASSENT_KEYS = Object.freeze(['dependent_assent','memory_offer']);
 const policy = { maintain:[.80,.15], forget:[.88,.20], lookup:[.72,.12], none:[.70,.10] };
 // Veto thresholds: a plausible privacy or opt-out signal blocks writes.
 const PRIVATE_VETO = .60, NO_STORE = .70;
@@ -86,7 +109,7 @@ export function intentTimeoutMs(value = process.env.DSH_AUTO_MEMORY_INTENT_TIMEO
  * context only. Local retrieval hints never reach the decision model. */
 export async function classifyMemoryIntent(text, { onAnalysis, previous, addressed=false, ...options } = {}) {
   const start = performance.now(), timeoutMs = intentTimeoutMs();
-  let result = {action:'none'}, reason = 'local_skip', scores, scopeScores, guardScores, diagnostic;
+  let result = {action:'none'}, reason = 'local_skip', scores, scopeScores, guardScores, operationScores, assentScores, diagnostic;
   if (!isMemoryIntentBlocked(text)) try {
     const prior = typeof previous === 'string' && isSafe(previous) && isEvidenceText('assistant',previous) ? Array.from(previous.trim()).slice(-1500).join('') : '';
     const state = {user_message:clean(text),...(prior && {previous_assistant_message:prior})};
@@ -95,19 +118,24 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, address
     scores = Object.fromEntries(Object.keys(actions).map(k=>[k,all[k]]));
     scopeScores = Object.fromEntries(Object.keys(scopes).map(k=>[k,all['scope_'+k]]));
     guardScores = Object.fromEntries(Object.keys(guards).map(k=>[k,all['guard_'+k]]));
-    const [action,why] = decide(scores);
+    assentScores = Object.fromEntries(ASSENT_KEYS.map(k=>[k,all[k]]));
+    if (addressed) operationScores = Object.fromEntries(OPERATION_KEYS.map(k=>[k,all['op_'+k]]));
+    const [action,why] = addressed ? addressedDecision(all) : decide(scores);
     if (guardScores.no_store >= NO_STORE && guardScores.no_store > scores.forget) { result = {action:'no-store'}; reason = 'no_store'; }
     else if (guardScores.private >= PRIVATE_VETO && (action === 'maintain' || (action === 'ambiguous' && ranked(scores)[0][0] === 'maintain'))) { result = {action:'none'}; reason = 'private'; }
-    else if (all.dependent_assent >= .50) {
+    // The host-verified @memory address is itself the explicit memory request that
+    // dependent_assent asks about (JEV never sees the address), so a decided
+    // operation is not vetoed as mere assent; privacy and opt-out still apply.
+    else if (all.dependent_assent >= .50 && !(addressed && ['maintain','forget','lookup'].includes(action))) {
       // Acknowledgment alone is never a grant. Use the independently judged
       // *accepted save offer*, not the preceding reply's subject or keywords.
       const supported=prior && all.dependent_assent>=.80 && all.memory_offer>=.85 && scores.maintain>=.45 && scores.maintain-Math.max(scores.forget,scores.lookup)>=.15;
       if (supported && guardScores.no_store<NO_STORE && guardScores.private<PRIVATE_VETO) {
         result=resolveScope('maintain',scopeScores);reason=result.action==='scope-clarify'?'ambiguous_scope':'accepted';
-      } else {result={action:'none'};reason=guardScores.private>=PRIVATE_VETO?'private':'insufficient_signal';}
-    } else if (addressed && (all.explicit_operation<.80 || action==='ambiguous' || action==='none')) {
+      } else {result={action:'none'};reason=guardScores.private>=PRIVATE_VETO?'private':'dependent_assent';}
+    } else if (addressed && action==='none') {
       // Never turn a vague address into a confirmation that bypasses write guards.
-      result={action:'none'}; reason='insufficient_signal';
+      result={action:'none'}; reason=why;
     } else {
       result = resolveScope(action,scopeScores);
       reason = result.action === 'scope-clarify' ? 'ambiguous_scope' : why;
@@ -117,7 +145,7 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, address
     result = {action:'unavailable'}; reason = diagnostic.failure === 'aborted' ? 'aborted' : 'service_unavailable';
   }
   if (typeof onAnalysis === 'function') try {
-    Promise.resolve(onAnalysis({...result,...(scores && {scores,scopeScores,guardScores}),...(diagnostic && {diagnostic}),reason,policy:'intent-v2',elapsedMs:Math.round(performance.now()-start)})).catch(()=>{});
+    Promise.resolve(onAnalysis({...result,...(addressed && {addressed:true}),...(scores && {scores,scopeScores,guardScores,assentScores}),...(operationScores && {operationScores}),...(diagnostic && {diagnostic}),reason,policy:'intent-v2',elapsedMs:Math.round(performance.now()-start)})).catch(()=>{});
   } catch { /* observational only */ }
   return result;
 }

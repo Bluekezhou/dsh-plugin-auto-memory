@@ -82,6 +82,25 @@ test('one twelve-question router transaction produces one scored and sanitized d
   const record = parse(lines[0]); assert.ok(validRecord(record)); assert.equal(record.scopeSource,'explicit'); assert.equal(record.scope,'project');
   assert.deepEqual(record.scores,scores); assert.deepEqual(record.scopeScores,scopeScores); assert.deepEqual(record.guardScores,guardScores);
   assert.equal(validRecord({...record,guardScores:{...guardScores,extra:1}}),false); assert.doesNotMatch(lines[0],/redacted|青杉|代号/);
+  assert.deepEqual(record.assentScores,{dependent_assent:.02,memory_offer:.01}); assert.ok(!('addressed' in record) && !('operationScores' in record));
+});
+
+test('an explicit @memory classification logs its operation axes and is summarized separately', async () => {
+  const {log,lines} = harness();
+  const base = {mid:'m1',stage:'route',outcome:'classified',action:'none',reason:'close_scores',addressed:true,scores,scopeScores,
+    guardScores:{private:.05,no_store:.04},assentScores:{dependent_assent:.08,memory_offer:.11},operationScores:{save:.72,withdraw:.03,read_only:.59},
+    text:'青杉',raw:{secret:1}};
+  log(base); log({...base,mid:'m2',addressed:false,operationScores:{save:.9,withdraw:.1,read_only:.1}});
+  log({...base,mid:'m3',stage:'selection',outcome:'offered',addressed:true});
+  const [a,b,c] = lines.map(parse);
+  assert.ok(validRecord(a) && validRecord(b) && validRecord(c)); assert.equal(a.addressed,true);
+  assert.deepEqual(a.operationScores,{save:.72,withdraw:.03,read_only:.59}); assert.deepEqual(a.assentScores,{dependent_assent:.08,memory_offer:.11});
+  assert.ok(!('addressed' in b) && !('operationScores' in b) && !('addressed' in c)); assert.doesNotMatch(lines.join('\n'),/青杉|secret/);
+  assert.equal(validRecord({...a,addressed:'yes'}),false); assert.equal(validRecord({...b,operationScores:a.operationScores}),false);
+  assert.equal(validRecord({...a,operationScores:{...a.operationScores,extra:1}}),false);
+  const report = await intentReport([lines.join('\n')]);
+  assert.equal(report.addressed.classified,1); assert.equal(report.addressed.byReason.close_scores,1); assert.equal(report.addressed.byAction.none,1);
+  assert.equal(report.addressed.operationHistogram.save[7],1); assert.equal(report.assentHistogram.memory_offer[1],2);
 });
 
 test('JEV failure reaches the journal and report without request or response secrets', async t => {

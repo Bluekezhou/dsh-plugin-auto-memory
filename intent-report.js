@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // journalctl -u <DSH unit> -o cat | node intent-report.js
 import { pathToFileURL } from 'node:url';
-import { PREFIX, POLICY, SCORE_KEYS, SCOPE_KEYS, validRecord } from './intent-analysis.js';
+import { PREFIX, POLICY, SCORE_KEYS, SCOPE_KEYS, OPERATION_KEYS, ASSENT_KEYS, validRecord } from './intent-analysis.js';
 
 // Historical definitions: add a new schema/version rather than changing these thresholds.
 const actionV1 = { minimum: { maintain: .8, forget: .88, lookup: .72, none: .7 },
@@ -52,6 +52,8 @@ export async function intentReport(input) {
   const stats = { currentPolicy: POLICY, records: 0, events: 0, invalidRecords: 0, oversizedLinesSkipped: 0,
     byStage: obj(), byOutcome: obj(), byAction: obj(), byReason: obj(), byScope: obj(), byScopeSource:obj(), byPath: obj(), byPolicy:obj(),
     scoreBins: 'index 0..9: [0,.1), ... [.9,1]',
+    addressed: { classified: 0, byAction: obj(), byReason: obj(), operationHistogram: Object.fromEntries(OPERATION_KEYS.map(k => [k, Array(10).fill(0)])) },
+    assentHistogram: Object.fromEntries(ASSENT_KEYS.map(k => [k, Array(10).fill(0)])),
     byExtractionCheck: obj(), byJevFailure: obj(), byJevHttpStatus: obj(), candidates: obj(), latency: obj(), feedback: null };
   const latency = new Map(), roots = new Map(); let untrackedEvents = 0;
   function consume(line) {
@@ -67,6 +69,12 @@ export async function intentReport(input) {
     stats.records++; stats.events += n; cohort.records++; cohort.events += n;
     inc(stats.byStage, r.stage, n); inc(stats.byOutcome, pair, n);
     for (const [field, key] of [['action','byAction'],['reason','byReason'],['scope','byScope'],['scopeSource','byScopeSource'],['path','byPath']]) if (r[field]) inc(stats[key], r[field], n);
+    if (r.addressed) {
+      const a = stats.addressed; a.classified++;
+      inc(a.byAction, r.intent ? `${r.action}/${r.intent}` : r.action); inc(a.byReason, r.reason);
+      if (r.operationScores) for (const k of OPERATION_KEYS) a.operationHistogram[k][Math.min(9, Math.floor(r.operationScores[k]*10))]++;
+    }
+    if (r.assentScores) for (const k of ASSENT_KEYS) stats.assentHistogram[k][Math.min(9, Math.floor(r.assentScores[k]*10))]++;
     if (r.extraction) inc(stats.byExtractionCheck, r.extraction.check, n);
     if (r.diagnostic) {
       inc(stats.byJevFailure, r.diagnostic.failure);
