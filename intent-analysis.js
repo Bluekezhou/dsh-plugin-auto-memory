@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { isJevDiagnosticLabel } from './jev.js';
 
+import { safeReaderFailure } from './session-reader.js';
 import { isInvalidCheck } from './memory-worker.js';
 
 // The only journal writer for intent events. Never spread caller data into a record.
@@ -35,6 +36,7 @@ const numeric = { count: 1000000, elapsedMs: 86400000 };
 const isRef = s => typeof s === 'string' && s.length === 24 && /^[0-9a-f]+$/.test(s);
 const failures = ['timeout','aborted','http','network','invalid_response','configuration','unknown'];
 const diagnosticEvent = r => r.stage === 'route' && r.outcome === 'classified' && r.action === 'unavailable';
+const readerFailureEvent = r => r.stage === 'maintain' && r.outcome === 'failed' && r.reason === 'no-evidence';
 const extractionEvent = r => r.stage === 'maintain' && r.outcome === 'failed' && r.reason === 'model-invalid';
 function validExtraction(d) {
   return plain(d) && Object.keys(d).length === 3 && ['round','action','check'].every(k => Object.hasOwn(d,k)) &&
@@ -61,6 +63,7 @@ export function validRecord(r) {
   return Object.keys(r).every(k => {
     if (['v','policy','stage','outcome','ref'].includes(k)) return true;
     if (k === 'root') return isRef(r.root);
+    if (k === 'readerFailure') return v2 && readerFailureEvent(r) && !!safeReaderFailure(r.readerFailure);
     if (k === 'extraction') return v2 && extractionEvent(r) && validExtraction(r.extraction);
     if (k === 'diagnostic') return v2 && diagnosticEvent(r) && validDiagnostic(r.diagnostic);
     if (k === 'addressed') return v2 && r.addressed === true && r.stage === 'route' && r.outcome === 'classified';
@@ -109,6 +112,10 @@ export function createIntentAnalysis(ctx) {
         if (validScores(input.guardScores, GUARD_KEYS)) r.guardScores = Object.fromEntries(GUARD_KEYS.map(k => [k, input.guardScores[k]]));
         if (validScores(input.assentScores, ASSENT_KEYS)) r.assentScores = Object.fromEntries(ASSENT_KEYS.map(k => [k, input.assentScores[k]]));
         if (input.addressed === true && validScores(input.operationScores, OPERATION_KEYS)) r.operationScores = Object.fromEntries(OPERATION_KEYS.map(k => [k, input.operationScores[k]]));
+      }
+      if (readerFailureEvent(r)) {
+        const d = safeReaderFailure(input.readerFailure);
+        if (d) r.readerFailure = d;
       }
       if (extractionEvent(r) && validExtraction(input.extraction)) {
         const {round,action,check} = input.extraction;

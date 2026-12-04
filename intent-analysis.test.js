@@ -11,6 +11,16 @@ function harness() {
   const log = createIntentAnalysis({ logger: { info: line => lines.push(line) }, effect: start => { dispose = start(); } });
   return { log, lines, dispose };
 }
+test('no-evidence receipt carries only validated reader diagnostics', () => {
+  const {log,lines}=harness(), event={mid:'example',stage:'maintain',outcome:'failed',reason:'no-evidence'};
+  const readerFailure={step:'read',code:'count-mismatch',requested:8,received:3};
+  log({...event,readerFailure}); log({...event,readerFailure:{...readerFailure,path:'/private'}}); log({...event,reason:'storage-failed',readerFailure});
+  const [ok,unsafe,other]=lines.map(parse);
+  assert.deepEqual(ok.readerFailure,readerFailure); assert.ok(validRecord(ok));
+  assert.equal(unsafe.readerFailure,undefined); assert.equal(other.readerFailure,undefined);
+  assert.equal(validRecord({...ok,readerFailure:{...readerFailure,path:'/private'}}),false);
+  assert.equal(validRecord({...other,readerFailure}),false);
+});
 const parse = line => JSON.parse(line.slice(PREFIX.length));
 const scores = { maintain:.8, forget:.65, lookup:.3, none:.01 };
 const scopeScores = {session:.05, project:.8, system:.59, unspecified:.1};

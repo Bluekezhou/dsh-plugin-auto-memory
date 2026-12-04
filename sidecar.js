@@ -42,7 +42,8 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
     const alive=()=>!signal.aborted && !control.signal.aborted && agent && agentOf(session)===agent && agent.session===session &&
       !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id) && (ticket ? pending.get(session)===ticket && ticket.until>Date.now() && channel(session,replyId,input)===origin : (!hint.isCurrent || hint.isCurrent())) && scopeKeys(session)?.[scope]===key && scopeKeys(session)?.project===projectKey;
     if(!alive())return true;
-    const analysis=(outcome,reason,extraction)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(extraction && {extraction})});}catch{/* optional */}};
+    let readerFailure;
+    const analysis=(outcome,reason,extraction)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(reason==='no-evidence' && readerFailure && {readerFailure}),...(extraction && {extraction})});}catch{/* optional */}};
     const receipt=async(text,outcome='failed',reason,options,extraction)=>{if(!alive())return false;analysis(outcome,reason,extraction);try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
     if(!isSafe(input)){await receipt('未保存：这条记忆请求未通过内容筛查。','failed','policy-blocked');return true;}
     if(busy.has(session)||busy.size>=4){await receipt('未启动新的记忆任务：已有任务正在处理，请稍后重试。','failed','policy-blocked');return true;}
@@ -64,7 +65,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
       // The real host binds a single persisted session; never substitute a recent
       // ring buffer when the log is unavailable. Legacy embedders inject evidence.
       const persistedFloor=sessionReader ? store(keys.session,false,db=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence_boundary'").get() ? db.prepare('SELECT floor FROM evidence_boundary WHERE id=1').get()?.floor : 0) : 0;
-      const base=sessionReader ? await sessionReader({ctx,session,event,signal:taskSignal,minSeq:Math.max(hint.minSeq??0,persistedFloor??0)}) : await (hint.evidence ?? evidenceFor({session,trigger:event,files:false}));
+      const base=sessionReader ? await sessionReader({ctx,session,event,signal:taskSignal,onFailure:d=>{readerFailure=d;},minSeq:Math.max(hint.minSeq??0,persistedFloor??0)}) : await (hint.evidence ?? evidenceFor({session,trigger:event,files:false}));
       if(!base){await receipt('未保存：未取得当前会话的可读日志。','failed','no-evidence');return true;}
       if(!alive())return true;
       const first=await base.read('e1');

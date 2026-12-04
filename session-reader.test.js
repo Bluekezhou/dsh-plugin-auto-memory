@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createSessionReader} from './session-reader.js';
+import {createSessionReader,safeReaderFailure} from './session-reader.js';
 const user=(seq,text)=>({type:'user/message',seq,surfaceOp:'append',data:{id:'u'+seq,source:{kind:'user'},role:'user',content:[{type:'text',text}]}});
 const assistant=(seq,text)=>({type:'assistant/message',seq,surfaceOp:'append',data:{message:{id:'a'+seq,role:'assistant',source:{kind:'model'},content:[{type:'reasoning',text:'invisible'},{type:'text',text}]}}});
 const path='/host/opaque/v9.jsonl.zst';
@@ -35,4 +35,46 @@ test('rewrite barriers clear historical evidence; mismatched trigger or persiste
  const h=setup(events,user(2,'different trigger'));assert.equal(await h.make(),null);assert.ok(h.calls.includes('close'));
  for(const change of [s=>s.header={id:'other',cwd:'/work'},s=>s.location.path='relative',s=>s.sizeBytes=100_000_000]){const h=setup(events);change(h.stat);assert.equal(await h.make(),null);assert.ok(!h.calls.some(x=>x[0]==='open'));}
  const h2=setup(events);assert.equal(await h2.make({signal:AbortSignal.abort()}),null);assert.deepEqual(h2.calls,[]);
+});
+
+test('reader emits exactly one structured diagnostic on null, none on success',async()=>{
+  const events=[user(0,'Earlier private context'),user(1,'Remember the decision')];
+  const check=async(set,expected,opts={})=>{
+    const h=setup(events),seen=[];set(h);
+    const result=await h.make({...opts,onFailure:x=>seen.push(x)});
+    assert.equal(result===null,!!expected);assert.deepEqual(seen,expected?[expected]:[]);
+    return h;
+  };
+  const noop=()=>{};
+  await check(noop,null);
+  await check(noop,{step:'validate',code:'aborted'},{signal:AbortSignal.abort()});
+  await check(noop,{step:'persistence',code:'unavailable'},{ctx:{get:()=>null}});
+  await check(h=>{h.stat.location.path='private-relative-path';},{step:'stat',code:'location'});
+  await check(h=>{h.stat.sizeBytes=64*1024*1024;},{step:'stat',code:'file-limit'});
+  await check(h=>{h.handle.header={id:'other'};},{step:'open',code:'identity'});
+  await check(h=>{h.handle.inheritedEventCount=3;},{step:'range',code:'empty'});
+  await check(h=>{h.handle.read=()=>({});},{step:'read',code:'invalid-page',requested:2});
+  await check(h=>{h.handle.read=()=>({events:[]});},{step:'read',code:'count-mismatch',requested:2,received:0});
+  await check(noop,{step:'read',code:'trigger-mismatch',requested:2,received:2},{event:user(1,'different text')});
+  await check(h=>{h.handle.read=()=>({events:[{...events[0],seq:88},events[1]]});},
+    {step:'project',code:'sequence',requested:2,received:2,retained:0});
+  for(const code of ['EACCES','private-value']){
+    const h=await check(h=>{h.handle.read=()=>{throw Object.assign(Error('secret path'),{code});};},
+      {step:'read',code:'exception',requested:2,...(code==='EACCES'?{errno:code}:{})});
+    assert.ok(h.calls.includes('close'));
+  }
+  for(const sink of [()=>{throw Error('sink');},async()=>{throw Error('sink');}])
+    assert.equal(await setup(events).make({signal:AbortSignal.abort(),onFailure:sink}),null);
+});
+
+test('safeReaderFailure strictly validates the entire record without invoking getters',()=>{
+  const valid={step:'read',code:'count-mismatch',requested:8,received:3};
+  assert.deepEqual(safeReaderFailure(valid),valid);assert.notEqual(safeReaderFailure(valid),valid);
+  let calls=0;
+  for(const bad of [null,[],new Date(),{},Object.create(valid),{...valid,code:'missing'},
+    {...valid,message:'private'}, {...valid,errno:'PRIVATE'}, {...valid,received:'3'},
+    {...valid,requested:-1},{...valid,received:Infinity},{...valid,retained:1.5},
+    {...valid,[Symbol('secret')]:0},{...valid,get errno(){calls++;return 'EIO';}},
+    Object.defineProperty({...valid},'private',{value:'content'})]) assert.equal(safeReaderFailure(bad),null);
+  assert.equal(calls,0);
 });

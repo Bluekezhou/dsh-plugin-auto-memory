@@ -118,6 +118,14 @@ journalctl --user -u dsh.service --since '24 hours ago' -o cat --no-pager | node
 journalctl --user --since today -o cat -g '"addressed":true' --no-pager
 ```
 
+### 定位「未取得当前会话的可读日志」
+
+```bash
+journalctl --user --since today -o cat --no-pager -g '^\[memory-intent\].*"readerFailure":'
+```
+
+在同一条 `no-evidence` 事件中，`readerFailure.step` 表示读取阶段，`code` 表示失败原因。例如 `{"step":"read","code":"count-mismatch","requested":8,"received":3}` 表示请求 8 条事件，宿主只返回了 3 条。计数只在已知时出现，缺省不等于零；可按同条日志的 `ref` 关联前面的确认操作。诊断不记录会话正文、文件路径或异常消息。旧事件不会补录。
+
 ### 定位提取回执中的 `invalid`
 
 如果宿主日志进入用户级 systemd journal，可用 `journalctl --user --since today -o cat -g '"extraction":'` 找到具体拒绝事件；再按该事件的 `ref` 查同一次请求的分类与维护记录。若不是 systemd 启动，请在宿主日志中搜索 `[memory-intent]`。例如 `"extraction":{"round":3,"action":"save","check":"quote-not-found"}` 表示第 3 轮保存时引文不是已读来源中的连续原文。`source-not-read` 是引用未读取来源，`read-not-listed` 是读取目录外编号，`update-target-mismatch` 是更新目标或版本不匹配。轮次从 1 开始，0 表示模型调用前的输入检查。汇总报告的 `byExtractionCheck` 按拒绝原因计数。保留原回执和失败事件，不记录逐轮模型对话、原文、引文或来源编号；旧日志不能补出这些诊断。
@@ -127,6 +135,10 @@ Web 会话中的保存确认、范围和来源选择卡从显示时开始倒数 
 同一会话同一时间只保留一个待回答的提示：新提示出现时，较早消息里尚未回答的提示会被收回，不再显示失效的按钮。提示的有效期与对应对话步骤一致（撤回、范围和保存确认 5 分钟，取证来源选择 15 分钟），过期后从列表消失。已自动收起的提示在切换会话、界面重绘或刷新页面后不会重新出现（刷新后的记录保存在浏览器标签页的 sessionStorage 中）。
 
 在某个会话里取消不确定的保存或查询提示（保存确认、全局保存确认、选择范围、选择动作）后，30 分钟内同一会话不再弹出同类不确定提示，日志记为 `selection/suppressed`。明确判定的保存、查询以及撤回确认不受影响。
+
+## v0.6.5 · 2026-12-04
+
+- 诊断：「未保存：未取得当前会话的可读日志。」对应的 `maintain/failed` `no-evidence` 日志新增 `readerFailure`，记录失败的读取阶段 `step`、原因 `code`，已知时附带事件计数和系统错误码；不记录会话正文、文件路径或异常消息。排查方法见「定位『未取得当前会话的可读日志』」。用户可见行为不变，无需迁移已有记忆或配置。
 
 ## v0.6.4 · 2026-12-04
 

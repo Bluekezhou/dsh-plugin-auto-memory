@@ -12,6 +12,18 @@ import {scopeKeys} from './scopes.js';
 import {decision} from './fixtures/unified-model.js';
 
 const message=(seq,text)=>({seq,type:'user/message',surfaceOp:'append',data:{id:`user-${seq}`,role:'user',source:{kind:'user'},content:[{type:'text',text}]}});
+test('short persisted read reports structured failure on the same maintenance receipt',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'session-diagnostic-'));t.after(()=>{assert.equal(dirname(dir),tmpdir());rmSync(dir,{recursive:true,force:true});});
+  const header={id:'main',cwd:dir},session={id:'main',header,isOwnSeq:()=>true};
+  const services={profileContext:{dir},agents:new Map([['main',{session,model:{current:()=>({provider:'mock',model:'worker'})}}]]),
+    sessionPersistence:{stat:async()=>({header,location:{kind:'jsonl',path:join(dir,'private')},sizeBytes:10}),open:async()=>({id:'main',header,inheritedEventCount:0,read:async()=>({events:[]}),close:async()=>{}})}};
+  const hooks={},lines=[],receipts=[];
+  registerMemory({get:k=>services[k],on:(k,f)=>{hooks[k]=f;}},()=>[],async rows=>rows,()=>({}),{sessionReader:createSessionReader,classifyIntent:async()=>decision(),analysisSink:x=>lines.push(x),deliver:async(_s,_m,text)=>receipts.push(text)});
+  await hooks['session/event'](session,message(7,'把最后确定的命名规则记下来。'));
+  assert.match(receipts.at(-1),/未取得当前会话的可读日志/);
+  const row=JSON.parse(lines.at(-1).slice('[memory-intent] '.length));
+  assert.equal(row.reason,'no-evidence');assert.deepEqual(row.readerFailure,{step:'read',code:'count-mismatch',requested:8,received:0});
+});
 for(const prefix of ['', '@memory '])test(`${prefix || 'implicit '}post-restart maintenance commits confirmed B with exact source`,async t=>{
   const dir=mkdtempSync(join(tmpdir(),'session-maintain-'));t.after(()=>{assert.equal(dirname(dir),tmpdir());rmSync(dir,{recursive:true,force:true});});
   const header={id:'main',cwd:dir}, session={id:header.id,header,isOwnSeq:n=>Number.isInteger(n)&&n>=0},agent={session,model:{current:()=>({provider:'mock',model:'worker'})}};
