@@ -96,6 +96,9 @@ export function resolvedTier(scores) {
 function resolveScope(action,scores) {
   if (!['maintain','forget','lookup'].includes(action)) return {action};
   const tier=resolvedTier(scores);
+  // Lookup is read-only: an unscoped (or unclear) query searches the same tiers
+  // auto-injection recalls from (session + project + system) instead of asking.
+  if (action === 'lookup' && (!tier || tier.scopeSource === 'default')) return {action,scope:'project',scopeSource:'default'};
   return tier ? {action,...tier} : {action:'scope-clarify',intent:action,scopeSource:'uncertain'};
 }
 

@@ -120,9 +120,11 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
           const queryBody=input.replace(/^【来自飞书】\r?\n\r?\n/u,'');
           const {list,term}=lookupTerms(memoryAddressBody(queryBody)??queryBody,result.topic);
           try{
-            const page=reader.listScope(session,scope,{contains:list?'':term});
+            // Default lookup = every tier auto-injection reads; only an explicit/confirmed scope narrows it.
+            const tier=scopeSource==='default'?undefined:scope;
+            const page=reader.listScope(session,tier,{contains:list?'':term});
             const msg=page.total?'记忆查询结果：\n'+page.rows.slice(0,8).map(r=>`【${{session:'会话',project:'项目',system:'系统'}[r.scope]}】${r.text}`).join('\n')+(page.total>8?'\n仅展示前 8 条。':''):'没有找到匹配的记忆。';
-            if(current())await deliver(session,replyId,msg);analysis({mid:original.data.id,stage:'lookup',scope,outcome:page.total?'found':'no-match',count:page.total});
+            if(current())await deliver(session,replyId,msg);analysis({mid:original.data.id,stage:'lookup',scope:tier??'unspecified',outcome:page.total?'found':'no-match',count:page.total});
           }catch{analysis({mid:original.data.id,stage:'lookup',outcome:'failed'});if(current())await deliver(session,replyId,'本次记忆查询未能完成。');}
         }
       });

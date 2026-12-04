@@ -138,8 +138,10 @@ test('only a decisive unspecified prediction gets default project; plausible sys
     for(const [v,scope,scopeSource] of [[axis(scopes,'session'),'session','explicit'],[axis(scopes,'project'),'project','explicit'],[{...axis(scopes,'system',.90),project:.70},'system','explicit'],[axis(scopes,'unspecified'),'project','default'],
       [{...axis(scopes,'project'),system:.60}], [{...axis(scopes,'unspecified'),system:.61}], [axis(scopes,'system',.899)], [{...axis(scopes,'system',.95),session:.8}],[axis(scopes,'unspecified',.74)],[{...axis(scopes,'session',.8),project:.66}]]){
       ss=v;let m;const result=await classifyMemoryIntent('相同的一句话',{...options,onAnalysis:x=>{m=x;}});
-      assert.deepEqual(result,scope?{action,scope,scopeSource}:{action:'scope-clarify',intent:action,scopeSource:'uncertain'});
-      assert.equal(m.reason,scope?'accepted':'ambiguous_scope');assert.deepEqual(m.scopeScores,ss);
+      // Read-only lookup never asks: an unclear scope falls back to the all-tier default.
+      const fallback=action==='lookup'&&!scope;
+      assert.deepEqual(result,fallback?{action,scope:'project',scopeSource:'default'}:scope?{action,scope,scopeSource}:{action:'scope-clarify',intent:action,scopeSource:'uncertain'});
+      assert.equal(m.reason,scope||fallback?'accepted':'ambiguous_scope');assert.deepEqual(m.scopeScores,ss);
     }
   }
 });
