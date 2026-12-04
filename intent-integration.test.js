@@ -131,3 +131,19 @@ for(const [name,replies,outcome] of [
    assert.ok(h.journal.filter(e=>e.stage==='maintain'&&e.outcome===outcome).every(e=>typeof e.reason==='string'));
   assert.ok(!h.journal.some(e=>['saved','updated','success'].includes(e.outcome)));
 });
+
+test('a literal lookup miss stays silent unless the user addressed @memory',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'intent-lookup-'));t.after(()=>{assert.equal(dirname(dir),tmpdir());rmSync(dir,{recursive:true,force:true})});
+  const session={id:'s-lookup',header:{cwd:dir},isOwnSeq:()=>true};
+  const services={profileContext:{dir},agents:new Map([[session.id,{session,model:{current:()=>({provider:'p',model:'m'})}}]])};
+  const events={},notices=[],journal=[];let seq=0;
+  registerMemory({get:k=>services[k],on:(k,f)=>events[k]=f},async()=>[],async rows=>rows,()=>({}),{
+    analysisSink:line=>journal.push(JSON.parse(line.slice(PREFIX.length))),deliver:async(s,id,text)=>notices.push(text),
+    classifyIntent:async(text,{onAnalysis})=>{onAnalysis({scores:{maintain:.01,forget:.01,lookup:.97,none:.01},scopeScores:{session:.01,project:.01,system:.01,unspecified:.97},reason:'accepted'});return decision('lookup');}});
+  const say=text=>events['session/event'](session,{type:'user/message',surfaceOp:'append',seq:++seq,data:{role:'user',id:'q-'+seq,source:{kind:'user'},content:[{type:'text',text}]}});
+  await say('之前我们定过什么发版规矩来着？');
+  assert.deepEqual(notices,[],'implicit lookup miss defers to the main agent');
+  await say('@memory 查询发版规矩');
+  assert.deepEqual(notices,['没有找到匹配的记忆。']);
+  assert.deepEqual(journal.filter(e=>e.stage==='lookup').map(e=>e.outcome),['no-match','no-match']);
+});

@@ -118,13 +118,16 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
           }catch{analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'handoff-error'});if(current())await deliver(session,replyId,'本次记忆交接失败，未能确认保存结果。');}
         }else if(result.action==='lookup'){
           const queryBody=input.replace(/^【来自飞书】\r?\n\r?\n/u,'');
-          const {list,term}=lookupTerms(memoryAddressBody(queryBody)??queryBody,result.topic);
+          const addressedBody=memoryAddressBody(queryBody);
+          const {list,term}=lookupTerms(addressedBody??queryBody,result.topic);
           try{
             // Default lookup = every tier auto-injection reads; only an explicit/confirmed scope narrows it.
             const tier=scopeSource==='default'?undefined:scope;
             const page=reader.listScope(session,tier,{contains:list?'':term});
-            const msg=page.total?'记忆查询结果：\n'+page.rows.slice(0,8).map(r=>`【${{session:'会话',project:'项目',system:'系统'}[r.scope]}】${r.text}`).join('\n')+(page.total>8?'\n仅展示前 8 条。':''):'没有找到匹配的记忆。';
-            if(current())await deliver(session,replyId,msg);analysis({mid:original.data.id,stage:'lookup',scope:tier??'unspecified',outcome:page.total?'found':'no-match',count:page.total});
+            // A literal miss on an implicitly classified question is not evidence of absence:
+            // the main agent and semantic recall still answer it, so only an @memory address gets a "none" reply.
+            const msg=page.total?'记忆查询结果：\n'+page.rows.slice(0,8).map(r=>`【${{session:'会话',project:'项目',system:'系统'}[r.scope]}】${r.text}`).join('\n')+(page.total>8?'\n仅展示前 8 条。':''):addressedBody!==null?'没有找到匹配的记忆。':null;
+            if(msg&&current())await deliver(session,replyId,msg);analysis({mid:original.data.id,stage:'lookup',scope:tier??'unspecified',outcome:page.total?'found':'no-match',count:page.total});
           }catch{analysis({mid:original.data.id,stage:'lookup',outcome:'failed'});if(current())await deliver(session,replyId,'本次记忆查询未能完成。');}
         }
       });
