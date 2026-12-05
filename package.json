@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-auto-memory",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "private": true,
   "type": "module",
   "description": "Tag and recall durable preferences within a DSH workspace.",

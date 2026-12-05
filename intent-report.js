@@ -54,7 +54,7 @@ export async function intentReport(input) {
     scoreBins: 'index 0..9: [0,.1), ... [.9,1]',
     addressed: { classified: 0, byAction: obj(), byReason: obj(), operationHistogram: Object.fromEntries(OPERATION_KEYS.map(k => [k, Array(10).fill(0)])) },
     assentHistogram: Object.fromEntries(ASSENT_KEYS.map(k => [k, Array(10).fill(0)])),
-    byExtractionCheck: obj(), byJevFailure: obj(), byJevHttpStatus: obj(), candidates: obj(), latency: obj(), feedback: null };
+    byExtractionCheck: obj(), byMaintainCode: obj(), byJevFailure: obj(), byJevHttpStatus: obj(), candidates: obj(), latency: obj(), feedback: null };
   const latency = new Map(), roots = new Map(); let untrackedEvents = 0;
   function consume(line) {
     const at = line.indexOf(PREFIX); if (at < 0) return;
@@ -76,6 +76,7 @@ export async function intentReport(input) {
     }
     if (r.assentScores) for (const k of ASSENT_KEYS) stats.assentHistogram[k][Math.min(9, Math.floor(r.assentScores[k]*10))]++;
     if (r.extraction) inc(stats.byExtractionCheck, r.extraction.check, n);
+    if (r.code) inc(stats.byMaintainCode, r.code, n);
     if (r.diagnostic) {
       inc(stats.byJevFailure, r.diagnostic.failure);
       if (r.diagnostic.httpStatus !== undefined) inc(stats.byJevHttpStatus, r.diagnostic.httpStatus);

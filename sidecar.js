@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isSafe } from './engine.js';
 import { buildEvidence, isEvidenceText } from './evidence.js';
-import { createNativeWorker } from './native-worker.js';
+import { createNativeWorker, WORKER_TIMEOUT_MS } from './native-worker.js';
 import { registry } from './memory-tools.js';
 import { listCurated, applyCurated } from './curated-store.js';
 import { scopeKeys } from './scopes.js';
@@ -28,7 +28,9 @@ function verified(row,session,event,id) {
 }
 const diagnostics=new Map([['transport','会话模型调用失败或响应流未正常结束'],['empty-output','会话模型没有返回可用文本'],['timeout','会话模型提取超时'],['truncated','会话模型输出超过提取限制或被截断'],['invalid-json','会话模型输出不是有效的 JSON'],['unsupported-action','会话模型返回了不支持的记忆操作'],['invalid','记忆提案的格式、选项或引用未通过校验'],['worker-error','读取或处理记忆证据失败'],['unavailable','会话模型不可用']]);
 
-export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAnalysis,worker=createNativeWorker(ctx,registry),sessionReader,evidenceFor=buildEvidence,deadlineMs=60000}) {
+export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAnalysis,worker=createNativeWorker(ctx,registry),sessionReader,evidenceFor=buildEvidence,deadlineMs=WORKER_TIMEOUT_MS+30000}) {
+  // The outer deadline must outlive the worker's own timeout plus log reading, so
+  // a slow extraction is reported by the worker as `timeout`, not cut off here.
   const pending=new WeakMap(), busy=new Map();
   const agentOf=s=>ctx.get?.('agents')?.get(s.id);
   const channel=(s,id,text)=>ctx.get?.('feishuInboundReceipts')?.channelOf?.(s,id) ?? (text.startsWith('【来自飞书】')?null:'web');
@@ -42,8 +44,9 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
     const alive=()=>!signal.aborted && !control.signal.aborted && agent && agentOf(session)===agent && agent.session===session &&
       !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id) && (ticket ? pending.get(session)===ticket && ticket.until>Date.now() && channel(session,replyId,input)===origin : (!hint.isCurrent || hint.isCurrent())) && scopeKeys(session)?.[scope]===key && scopeKeys(session)?.project===projectKey;
     if(!alive())return true;
-    let readerFailure;
-    const analysis=(outcome,reason,extraction)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(reason==='no-evidence' && readerFailure && {readerFailure}),...(extraction && {extraction})});}catch{/* optional */}};
+    let readerFailure,stats,code;
+    // stats: elapsedMs/steps/calls of the last extraction; code: the diagnostic of a failed one.
+    const analysis=(outcome,reason,extraction)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(reason==='no-evidence' && readerFailure && {readerFailure}),...(extraction && {extraction}),...(outcome!=='inspecting' && stats),...(outcome==='failed' && code && {code})});}catch{/* optional */}};
     const receipt=async(text,outcome='failed',reason,options,extraction)=>{if(!alive())return false;analysis(outcome,reason,extraction);try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
     if(!isSafe(input)){await receipt('未保存：这条记忆请求未通过内容筛查。','failed','policy-blocked');return true;}
     if(busy.has(session)||busy.size>=4){await receipt('未启动新的记忆任务：已有任务正在处理，请稍后重试。','failed','policy-blocked');return true;}
@@ -121,7 +124,8 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         const known=store(key,false,db=>listCurated(db))??[];
         taskSignal.throwIfAborted();analysis('inspecting');
         let extraction;
-        const result=await worker({text:input,evidence,known,options:{parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;}}});
+        stats=undefined;code=undefined;
+        const result=await worker({text:input,evidence,known,options:{parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;},onStats:d=>{stats=d;}}});
         taskSignal.throwIfAborted();if(!alive())return;
         if(result && (Object.hasOwn(result,'scope') || Object.hasOwn(result,'scopeSource')))throw Error();
         if(result?.action==='clarify' && isSafe(result.question) && isEvidenceText('assistant',result.question) && result.question.length<=240){await choose(result.question);return;}
@@ -129,7 +133,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         if(!['save','update'].includes(result?.action)){
           const reason=result?.action==='skip' && ['duplicate','no-evidence','non-durable'].includes(result.reason)?result.reason:null;
           if(reason){await receipt({duplicate:'记忆 Agent 判断已有相同内容，本次未新增。','non-durable':'未保存：这不是需要长期保留的约定。','no-evidence':'未保存：没有取得足够的可核对材料。'}[reason],'skipped',reason);return true;}
-          const code=diagnostics.has(result?.reason)?result.reason:'invalid';ctx.logger?.warn(`Memory extraction failed: ${code}`);
+          code=diagnostics.has(result?.reason)?result.reason:'invalid';
           await receipt(`未保存：${diagnostics.get(code)}（${code}）。`,'failed',['transport','timeout','unavailable'].includes(code)?'model-unavailable':'model-invalid',undefined,code==='invalid'?extraction:undefined);return true;
         }
         if(!Array.isArray(result.sources)||!result.sources.length||result.sources.length>4||!isSafe(result.text)||!isEvidenceText('assistant',result.text))throw Error();
@@ -165,7 +169,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
       if(error instanceof StorageError)await receipt(`未能保存：${error.message}（${error.code}）。请检查存储状态后重试。`,'failed','storage-failed');
       else if(error===quota)await receipt('未保存：会话记忆最多 24 条，正文合计最多 8192 字节。请先撤回或精简已有记忆。','failed','policy-blocked');
       else if(['version_conflict','duplicate_target'].includes(error?.code))await receipt('已有记忆发生变化，尚未更新。请重新核对目标。','clarify','version-conflict');
-      else if(taskSignal.aborted)await receipt('未保存：会话模型提取超时或已中止。','failed','model-unavailable');
+      else if(taskSignal.aborted){code??=taskSignal.reason?.name==='TimeoutError'?'timeout':'unavailable';await receipt('未保存：会话模型提取超时或已中止。','failed','model-unavailable');}
       else await receipt('未保存：记忆提案未通过校验。','failed','model-invalid');
     }}
   }

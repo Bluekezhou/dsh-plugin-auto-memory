@@ -32,12 +32,15 @@ const plain = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify', 'no-store'], reason: [...ENUMS.reason, 'ambiguous_scope', 'private', 'no_store', 'dependent_assent', 'safer_operation'],
   intent: ['maintain', 'forget', 'lookup'], scope: SCOPE_KEYS, scopeSource: ['explicit', 'default', 'uncertain', 'confirmed'] };
 const validScores = (x, keys) => plain(x) && keys.every(k => Object.hasOwn(x, k) && Number.isFinite(x[k]) && x[k] >= 0 && x[k] <= 1);
-const numeric = { count: 1000000, elapsedMs: 86400000 };
+const numeric = { count: 1000000, elapsedMs: 86400000, steps: 1000, calls: 1000 };
+// Why a semantic extraction failed (the sidecar receipt code); never model text.
+export const MAINTAIN_CODES = Object.freeze(['transport','empty-output','timeout','truncated','invalid-json','unsupported-action','invalid','worker-error','unavailable']);
 const isRef = s => typeof s === 'string' && s.length === 24 && /^[0-9a-f]+$/.test(s);
 const failures = ['timeout','aborted','http','network','invalid_response','configuration','unknown'];
 const diagnosticEvent = r => r.stage === 'route' && r.outcome === 'classified' && r.action === 'unavailable';
 const readerFailureEvent = r => r.stage === 'maintain' && r.outcome === 'failed' && r.reason === 'no-evidence';
 const extractionEvent = r => r.stage === 'maintain' && r.outcome === 'failed' && r.reason === 'model-invalid';
+const codeEvent = r => r.stage === 'maintain' && r.outcome === 'failed' && ['model-invalid','model-unavailable'].includes(r.reason);
 function validExtraction(d) {
   return plain(d) && Object.keys(d).length === 3 && ['round','action','check'].every(k => Object.hasOwn(d,k)) &&
     whole(d.round,8) && ['list','read','search_session','read_around','save','update','skip','clarify','unknown'].includes(d.action) && isInvalidCheck(d.check);
@@ -65,6 +68,7 @@ export function validRecord(r) {
     if (k === 'root') return isRef(r.root);
     if (k === 'readerFailure') return v2 && readerFailureEvent(r) && !!safeReaderFailure(r.readerFailure);
     if (k === 'extraction') return v2 && extractionEvent(r) && validExtraction(r.extraction);
+    if (k === 'code') return v2 && codeEvent(r) && MAINTAIN_CODES.includes(r.code);
     if (k === 'diagnostic') return v2 && diagnosticEvent(r) && validDiagnostic(r.diagnostic);
     if (k === 'addressed') return v2 && r.addressed === true && r.stage === 'route' && r.outcome === 'classified';
     if (Object.hasOwn(enums, k)) return enums[k].includes(r[k]);
@@ -121,6 +125,7 @@ export function createIntentAnalysis(ctx) {
         const {round,action,check} = input.extraction;
         r.extraction = {round,action,check};
       }
+      if (codeEvent(r) && MAINTAIN_CODES.includes(input.code)) r.code = input.code;
       if (diagnosticEvent(r) && validDiagnostic(input.diagnostic)) {
         // Copy known primitive fields only; never invoke caller-supplied serializers.
         const d = input.diagnostic;

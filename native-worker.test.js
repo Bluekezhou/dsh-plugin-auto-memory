@@ -1,19 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createNativeWorker} from './native-worker.js';
+import {createNativeWorker,WORKER_TIMEOUT_MS} from './native-worker.js';
 
 const row={id:'s3',kind:'user',text:'命名规则使用纯中文。',source:{seq:3}};
 const save={action:'save',text:'命名规则使用纯中文。',tags:['命名'],sources:[{id:'s3',quote:'使用纯中文'}]};
 const done=a=>({stopReason:'completed',structured:a});
 const known={id:'m-1',version:2,text:'命名规则使用英文。',tags:['命名']};
-function harness(handler,{selected=false,signal,dispose=async()=>{},current=()=>true}={}){
+function harness(handler,{selected=false,signal,dispose=async()=>{},current=()=>true,extra={}}={}){
   const parent={session:{id:'parent',header:{}}},caps=new Map(),events=[];
   const registry={bind(id,b){assert(!caps.has(id));caps.set(id,b);events.push('bind');return ()=>{caps.delete(id);events.push('unbind');};}};
   const subagents={async startActivation(req){events.push('start');assert.equal(req.provider,'spawn');assert.equal(req.agentPreset,'auto-memory-organizer');assert.equal(req.delivery,'caller');assert.equal(req.parent,parent);assert.deepEqual(req.agentOptions,{provider:'route',model:'model'});assert(req.outputSchema.type==='object');assert.equal(req.maxDepth,1);
     const b=caps.get(req.childId);assert(b);return {childId:req.childId,result:Promise.resolve().then(()=>handler(JSON.parse(req.prompt[0].text),b)),dispose:async()=>{events.push('dispose');await dispose();}};
   }};
   const evidence=selected?{list:async()=>[{id:'reply',kind:row.kind}],read:async()=>({...row,id:'reply'})}:{path:'/session/opaque.jsonl',around:()=>[row],search:()=>({hits:[{seq:3,kind:row.kind}],nextCursor:null})};
-  return {caps,events,run:(args={})=>createNativeWorker({get:k=>k==='subagents'?subagents:null},registry)({text:'记住命名规则。',known:[known],evidence,options:{parent,signal,triggerSeq:5,isCurrent:current,provider:'route',model:'model'},...args})};
+  return {caps,events,run:(args={})=>createNativeWorker({get:k=>k==='subagents'?subagents:null},registry)({text:'记住命名规则。',known:[known],evidence,options:{parent,signal,triggerSeq:5,isCurrent:current,provider:'route',model:'model',...extra},...args})};
 }
 const open=async b=>{for(const r of await b.evidence.around(3,1,0))b.opened.set(r.id,r);};
 test('one native caller-delivered activation: model sees path and trigger, reads on demand, result verified and disposed',async()=>{
@@ -43,4 +43,16 @@ test('aborted published child is cancelled through dispose and never commits',as
 test('unavailable service never falls back; stale completed child cannot save',async()=>{
   const missing=createNativeWorker({get:()=>null},{});const res=await missing({text:'请记住这个约定。',options:{parent:{},provider:'p',model:'m',triggerSeq:1}});assert.deepEqual(res,{action:'skip',reason:'unavailable'});
   let valid=true;const h=harness(async(_,b)=>{await open(b);valid=false;return done(save);},{current:()=>valid});assert.equal((await h.run()).action,'skip');assert.equal(h.caps.size,0);
+});
+test('worker allows 300s, passes deadline and stats to tools, and reports them on finish',async()=>{
+  assert.equal(WORKER_TIMEOUT_MS,300000);
+  const stats=[],before=Date.now();
+  const h=harness(async(_,b)=>{assert.ok(b.deadline>=before+WORKER_TIMEOUT_MS&&b.deadline<=Date.now()+WORKER_TIMEOUT_MS);b.stats.steps=3;b.stats.calls=7;await open(b);return done(save);},{extra:{onStats:s=>stats.push(s)}});
+  assert.equal((await h.run()).action,'save');
+  assert.equal(stats.length,1);assert.equal(stats[0].steps,3);assert.equal(stats[0].calls,7);assert.ok(Number.isSafeInteger(stats[0].elapsedMs)&&stats[0].elapsedMs>=0);
+});
+test('caller cancellation is unavailable, not timeout; a throwing stats sink is ignored',async()=>{
+  const ac=new AbortController();let started,finish;const start=new Promise(r=>{started=r;});
+  const h=harness(()=>{started();return new Promise(r=>{finish=r;});},{signal:ac.signal,dispose:()=>finish({stopReason:'aborted'}),extra:{onStats:()=>{throw Error('sink');}}});
+  const p=h.run();await start;ac.abort();assert.deepEqual(await p,{action:'skip',reason:'unavailable'});
 });

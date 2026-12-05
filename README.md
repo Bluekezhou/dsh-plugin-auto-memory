@@ -130,11 +130,23 @@ journalctl --user --since today -o cat --no-pager -g '^\[memory-intent\].*"reade
 
 如果宿主日志进入用户级 systemd journal，可用 `journalctl --user --since today -o cat -g '"extraction":'` 找到具体拒绝事件；再按该事件的 `ref` 查同一次请求的分类与维护记录。若不是 systemd 启动，请在宿主日志中搜索 `[memory-intent]`。例如 `"extraction":{"round":3,"action":"save","check":"quote-not-found"}` 表示第 3 轮保存时引文不是已读来源中的连续原文。`source-not-read` 是引用未读取来源，`read-not-listed` 是读取目录外编号，`update-target-mismatch` 是更新目标或版本不匹配。轮次从 1 开始，0 表示模型调用前的输入检查。汇总报告的 `byExtractionCheck` 按拒绝原因计数。保留原回执和失败事件，不记录逐轮模型对话、原文、引文或来源编号；旧日志不能补出这些诊断。
 
+### 定位提取超时
+
+记忆整理子代理使用当前会话模型，单次最多运行 300 秒，最多 16 次检索（`read_around` 与 `search_session` 合计；参数非法的调用不计数）。检索次数用完或剩余不足 30 秒时，工具会要求模型立即用已读内容提交结论。`search_session` 的 `beforeSeq` 超过触发消息时按触发消息处理。整理期限之外，外层任务再预留 30 秒用于读取会话日志。
+
+维护失败事件带有 `code`，取值与回执括号中的代码一致（如 `timeout`、`transport`、`invalid`）；`elapsedMs`、`steps`、`calls` 分别是子代理耗时、模型步数和已计数的检索次数。成功的保存事件也记录这三项。例如 `{"outcome":"failed","reason":"model-unavailable","code":"timeout","elapsedMs":300004,"steps":9,"calls":16}` 表示检索用满后仍未在期限内提交。可用 `journalctl --user -u dsh.service --since today -o cat -g '"stage":"maintain"'` 查看；汇总报告的 `byMaintainCode` 按代码计数，`latency.maintain` 给出耗时分位。旧事件没有这些字段。
+
 Web 会话中的保存确认、范围和来源选择卡从显示时开始倒数 10 秒。无操作则收起提示，不等同于确认保存、取消或撤回；需要时可重新发起保存。此倒计时不改变飞书卡片及保存结果回执。
 
 同一会话同一时间只保留一个待回答的提示：新提示出现时，较早消息里尚未回答的提示会被收回，不再显示失效的按钮。提示的有效期与对应对话步骤一致（撤回、范围和保存确认 5 分钟，取证来源选择 15 分钟），过期后从列表消失。已自动收起的提示在切换会话、界面重绘或刷新页面后不会重新出现（刷新后的记录保存在浏览器标签页的 sessionStorage 中）。
 
 在某个会话里取消不确定的保存或查询提示（保存确认、全局保存确认、选择范围、选择动作）后，30 分钟内同一会话不再弹出同类不确定提示，日志记为 `selection/suppressed`。明确判定的保存、查询以及撤回确认不受影响。
+
+## v0.6.6 · 2026-12-05
+
+- 记忆整理子代理期限从 45 秒放宽到 300 秒，外层任务期限随之调整为 330 秒，超时统一报为 `timeout`。
+- 检索预算从 24 次降到 16 次；用完或临近期限时提示模型立即提交，不再空等到超时。参数非法的检索不再扣预算，`beforeSeq` 越界时自动收敛到触发消息。
+- 维护失败事件新增 `code`，维护结果新增 `elapsedMs`、`steps`、`calls`；报告新增 `byMaintainCode`。去掉了不进入 journal 的 `Memory extraction failed` 警告行。本版不需要迁移已有记忆。
 
 ## v0.6.5 · 2026-12-04
 

@@ -7,6 +7,8 @@ const string={type:'string'}, seqOK=n=>Number.isSafeInteger(n)&&n>=0;
 const obj=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false});
 const schema=obj({action:{type:'string',enum:['save','update','clarify','skip']},text:string,tags:{type:'array',items:string},sources:{type:'array',items:obj({id:string,quote:string})},id:string,expectedVersion:{type:'integer'},question:string,reason:{type:'string',enum:['no-evidence','non-durable','duplicate']}},['action']);
 const skip=reason=>({action:'skip',reason});
+// Slow models doing many retrieval rounds need minutes, not seconds.
+export const WORKER_TIMEOUT_MS=300000;
 const fields=(o,keys)=>o && typeof o==='object' && !Array.isArray(o) && Object.keys(o).length===keys.length && keys.every(k=>Object.hasOwn(o,k));
 const note=s=>isSafe(s)&&s===s.trim()&&s.length>=4&&s.length<=480;
 const tags=a=>Array.isArray(a)&&a.length>=1&&a.length<=6&&a.every(s=>isSafe(s)&&/^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} _+#.-]{0,31}$/u.test(s));
@@ -56,7 +58,10 @@ async function selection(evidence,triggerSeq,alias){
 export function createNativeWorker(ctx,registry){
   return async function nativeWorker({text,evidence,known=[],options={}}){
     const {parent,triggerSeq,provider,model,isCurrent}=options,opened=new Map(),alias=new Map(),childId=randomUUID();
-    const signal=options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(45000)]):AbortSignal.timeout(45000);
+    const started=Date.now(),deadline=started+WORKER_TIMEOUT_MS,stats={steps:0,calls:0};
+    const timeout=AbortSignal.timeout(WORKER_TIMEOUT_MS),signal=options.signal?AbortSignal.any([options.signal,timeout]):timeout;
+    // A timeout is only ours when our own timer fired, not when the caller cancelled.
+    const failure=fallback=>timeout.aborted?'timeout':signal.aborted?'unavailable':fallback;
     const live=()=>!signal.aborted&&(!isCurrent||isCurrent());
     if(!parent||!seqOK(triggerSeq)||!live()||!provider||!model)return skip('unavailable');
     if(!isSafe(text))return skip('no-evidence');
@@ -72,18 +77,18 @@ export function createNativeWorker(ctx,registry){
       let anchor=triggerSeq;
       if(!linked){const selected=await selection(evidence,triggerSeq,alias);if(!selected)return skip('no-evidence');anchor=selected.seq;evidence=selected.evidence;}
       if(!live())return skip('unavailable');
-      unbind=registry.bind(childId,{parent,signal,triggerSeq,isCurrent:live,evidence,opened});
+      unbind=registry.bind(childId,{parent,signal,triggerSeq,isCurrent:live,evidence,opened,deadline,stats});
       signal.addEventListener('abort',abort,{once:true});
       const task={request:text,triggerSeq,known:shown,...(linked?{sessionPath:evidence.path}:{selectedSeq:anchor})};
       activation=await subagents.startActivation({parent,childId,provider:'spawn',delivery:'caller',agentPreset:MEMORY_PRESET_ID,label:'整理会话记忆',signal,agentOptions:{provider,model},maxDepth:(parent.session?.header?.delegationDepth??0)+1,outputSchema:structuredClone(schema),prompt:[{type:'text',text:JSON.stringify(task)}]});
       // Cancellation can arrive during publication, before we have its handle.
       if(!live()||activation.childId!==childId){activation.result.catch(()=>{});return skip('unavailable');}
       const result=await activation.result;
-      if(!live())return skip(signal.aborted?'timeout':'unavailable');
+      if(!live())return skip(failure('unavailable'));
       if(result.stopReason!=='completed')return skip(({aborted:'unavailable','max-tokens':'truncated',error:'transport'})[result.stopReason]??'worker-error');
       const invalid=check=>{const value=result.structured?.action;try{Promise.resolve(options.onInvalid?.({round:0,action:['save','update','clarify','skip'].includes(value)?value:'unknown',check})).catch(()=>{});}catch{}return skip('invalid');};
       return validate(result.structured,opened,known,shown,alias,invalid);
-    }catch{return skip(signal.aborted?'timeout':'worker-error');}
-    finally{signal.removeEventListener('abort',abort);try{unbind?.();}finally{try{await dispose();}catch{return skip('worker-error');}}}
+    }catch{return skip(failure('worker-error'));}
+    finally{signal.removeEventListener('abort',abort);try{options.onStats?.({elapsedMs:Date.now()-started,steps:stats.steps,calls:stats.calls});}catch{/* observational */}try{unbind?.();}finally{try{await dispose();}catch{return skip('worker-error');}}}
   };
 }

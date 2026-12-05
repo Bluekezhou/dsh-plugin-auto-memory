@@ -88,3 +88,13 @@ test('replaying a historical classified event under a wider scope cannot duplica
   assert.equal(h.calls.length,n);assert.equal(h.events.at(-1).reason,'duplicate');assert.deepEqual(h.rows('system'),[]);
   assert.deepEqual(h.rows('session').map(r=>r.text),[text]);
 });
+
+test('a timed-out extraction is reported with code, elapsed time, steps and calls',async t=>{
+  const worker=async({options})=>{options.onStats({elapsedMs:300004,steps:9,calls:16});return {action:'skip',reason:'timeout'};};
+  const h=fixture(t,{sidecarOptions:{worker}});await h.run('请记住验收代号是青杉。');
+  const fail=h.events.find(e=>e.outcome==='failed');
+  assert.equal(fail.reason,'model-unavailable');assert.equal(fail.code,'timeout');
+  assert.deepEqual([fail.elapsedMs,fail.steps,fail.calls],[300004,9,16]);
+  assert.equal(h.events.find(e=>e.outcome==='inspecting').code,undefined);
+  assert.match(h.receipts.at(-1),/超时（timeout）/);
+});

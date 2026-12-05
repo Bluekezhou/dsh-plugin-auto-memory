@@ -163,3 +163,15 @@ test('bounded report discards giant unterminated lines and discloses truncation 
   const r = await intentReport(stream()); assert.equal(r.events,8200); assert.equal(r.feedback.untrackedEvents,8);
   assert.equal(r.feedback.noFeedback,8192); assert.equal(r.oversizedLinesSkipped,1);
 });
+
+test('maintain failures carry a whitelisted code and extraction stats into the journal and report',async()=>{
+  const lines=[],log=createIntentAnalysis({logger:{info:s=>lines.push(s)}});
+  log({mid:'m1',stage:'maintain',outcome:'failed',reason:'model-unavailable',code:'timeout',elapsedMs:300004,steps:9,calls:16});
+  log({mid:'m2',stage:'maintain',outcome:'failed',reason:'model-unavailable',code:'secret text'});
+  log({mid:'m3',stage:'maintain',outcome:'saved',reason:'committed',code:'timeout',elapsedMs:12000,steps:4,calls:5});
+  const [a,b,c]=lines.map(s=>JSON.parse(s.slice(PREFIX.length)));
+  assert.equal(a.code,'timeout');assert.deepEqual([a.elapsedMs,a.steps,a.calls],[300004,9,16]);assert.ok(validRecord(a));
+  assert.equal(b.code,undefined);assert.equal(c.code,undefined);assert.ok(validRecord(c));
+  assert.equal(validRecord({...a,code:'nope'}),false);assert.equal(validRecord({...c,code:'timeout'}),false);assert.equal(validRecord({...a,steps:-1}),false);
+  const r=await intentReport([lines.join('\n')]);assert.equal(r.byMaintainCode.timeout,1);assert.ok(r.latency.maintain.samples===2);
+});

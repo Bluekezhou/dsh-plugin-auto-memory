@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { apply, registry, MEMORY_PRESET_ID } from './memory-tools.js';
+import { apply, registry, MEMORY_PRESET_ID, RETRIEVAL_BUDGET, FINALIZE_MS } from './memory-tools.js';
 
 // Exercise the real Cordis scope and ToolsService, not a locally emulated allowlist.
 test('scoped organizer masks global and ancestor tools, keeps only owned tools and DSH structured output', {skip:!process.env.DSH_INSTALL_DIR}, async t=>{
@@ -26,4 +26,44 @@ test('scoped organizer masks global and ancestor tools, keeps only owned tools a
   child.ctx.get('tools').register(fake('unexpected-local'));
   assert.match(child.ctx.get('tools').checkGuards({agent,name:'unexpected-local'}).reason,/outside/);
   await assert.rejects(()=>ctx.serial(scopeTarget({},agent),'agent/pre-step',{agent},async()=>({kind:'enter'})),/Unexpected memory organizer tool/);
+});
+
+// A minimal fake host: enough to exercise budget, deadline, clamping and step counting.
+function fakeHost(task){
+  const hooks={},defs=[],childHooks={};
+  const tools={restrict(){},register:d=>defs.push(d),guard(){},definitions:()=>defs};
+  apply({get:()=>tools,on:(e,f)=>{hooks[e]=f;}});
+  const agent={session:{id:'child-'+Math.random(),header:{origin:'subagent',parentSession:'parent',agentPreset:MEMORY_PRESET_ID}},ctx:{get:()=>tools,on:(e,f)=>{childHooks[e]=f;}}};
+  const unbind=registry.bind(agent.session.id,{parent:{session:{id:'parent'}},opened:new Map(),triggerSeq:11,...task});
+  hooks['agent/created']({agent});
+  const exec={agent,signal:new AbortController().signal},tool=n=>defs.find(d=>d.name===n);
+  return {unbind,exec,search:a=>tool('search_session').execute(a,exec),read:a=>tool('read_around').execute(a,exec),step:()=>childHooks['agent/pre-step']({agent},async()=>({kind:'enter'}))};
+}
+const evidence=searches=>({around:()=>[],search:(q,before)=>{searches.push(before);return {hits:[],nextCursor:null};}});
+
+test('retrieval budget is 16 well-formed calls, then tells the model to submit; steps and calls are counted', async()=>{
+  const searches=[],stats={steps:0,calls:0},h=fakeHost({evidence:evidence(searches),stats});
+  try{
+    await h.step();await h.step();
+    for(let i=0;i<RETRIEVAL_BUDGET;i++)await h.search({query:'q'+i});
+    await assert.rejects(()=>h.search({query:'more'}),/budget \(16 calls\) exhausted.*structured_output/);
+    await assert.rejects(()=>h.read({seq:3}),/exhausted/);
+    assert.deepEqual(stats,{steps:2,calls:16});assert.equal(searches.length,16);
+  }finally{h.unbind();}
+});
+test('malformed calls are not charged; beforeSeq past the trigger is clamped', async()=>{
+  const searches=[],stats={steps:0,calls:0},h=fakeHost({evidence:evidence(searches),stats});
+  try{
+    await assert.rejects(()=>h.search({query:''}),/Invalid search/);
+    await assert.rejects(()=>h.read({seq:99}),/seq must be 0\.\.11/);
+    assert.equal(stats.calls,0);
+    await h.search({query:'x',beforeSeq:3000});await h.search({query:'y',beforeSeq:4});
+    assert.deepEqual(searches,[11,4]);assert.equal(stats.calls,2);
+  }finally{h.unbind();}
+});
+test('close to the activation deadline the tools ask for an immediate submission', async()=>{
+  const searches=[],h=fakeHost({evidence:evidence(searches),deadline:Date.now()+FINALIZE_MS-1000});
+  try{await assert.rejects(()=>h.search({query:'x'}),/time is almost up.*structured_output/);assert.deepEqual(searches,[]);}finally{h.unbind();}
+  const later=fakeHost({evidence:evidence(searches),deadline:Date.now()+FINALIZE_MS+60000});
+  try{await later.search({query:'x'});assert.equal(searches.length,1);}finally{later.unbind();}
 });
