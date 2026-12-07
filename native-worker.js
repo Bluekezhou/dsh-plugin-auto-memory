@@ -36,6 +36,9 @@ function validate(a,opened,known,shown,alias,invalid){
   if(a.action==='clarify')return typeof a.question==='string'&&isSafe(a.question)&&a.question.trim()&&a.question.length<=240?{action:'clarify',question:a.question.trim()}:invalid('clarify-question');
   const update=a.action==='update';
   if(!update && a.action!=='save')return invalid('response-shape');
+  // Structured output fills the flat schema's other fields with null; only the
+  // decisive fields count, so null extras are dropped like echoes on a skip.
+  a={...a};for(const k of ['reason','question',...(update?[]:['id','expectedVersion'])])if(a[k]===null||a[k]===undefined)delete a[k];
   if(!fields(a,['action','text','tags','sources',...(update?['id','expectedVersion']:[])]))return invalid('response-shape');
   if(!note(a.text)||!isEvidenceText('assistant',a.text))return invalid('note-text');
   if(!tags(a.tags))return invalid('note-tags');
@@ -45,10 +48,12 @@ function validate(a,opened,known,shown,alias,invalid){
   const ids=new Set(),sources=[];
   for(const ref of a.sources.slice(0,LIMITS.sourcesMax)){
     if(!fields(ref,['id','quote']) || !opened.has(ref.id))return invalid('source-not-read');
-    if(ids.has(ref.id))return invalid('source-repeated');
     if(!isSafe(ref.quote))return invalid('quote-unsafe');
     if(ref.quote.trim().length<LIMITS.quoteMin||ref.quote.length>LIMITS.quoteMax)return invalid('quote-length');
     if(!opened.get(ref.id).text.includes(ref.quote))return invalid('quote-not-found');
+    // Every citation is checked, but a row is cited once: a second quote from an
+    // already-cited row adds a pointer, not evidence (the store keys rows, not quotes).
+    if(ids.has(ref.id))continue;
     ids.add(ref.id);sources.push({id:alias.get(ref.id)??ref.id,quote:ref.quote});
   }
   if(known.some(n=>memory(n)&&key(n.text)===key(a.text)))return skip('duplicate');

@@ -24,8 +24,8 @@ test('selected evidence is read through same activation and source id mapped bac
   const h=harness(async(task,b)=>{assert(!('sessionPath' in task));assert.equal(task.selectedSeq,3);assert.deepEqual(await b.evidence.search('anything'),{hits:[],nextCursor:null});await open(b);return done(save);},{selected:true});
   assert.deepEqual(await h.run(),{...save,sources:[{...save.sources[0],id:'reply'}],sourceIds:['reply']});
 });
-test('reject hints, other runs, mismatching quotes, repeats, fields, tags, version and unstructured text',async()=>{
-  for(const [load,a] of [[false,save],[true,{...save,sources:[{id:'s9',quote:'使用纯中文'}]}],[true,{...save,sources:[{id:'s3',quote:'使用英文名称'}]}],[true,{...save,sources:[save.sources[0],save.sources[0]]}],[true,{...save,tags:[]}],[true,{...save,scope:'system'}],[true,{...save,extra:1}],[true,{...save,action:'update',id:'m-1',expectedVersion:1}],[true,{action:'skip',reason:'duplicate',id:'bad'}],[false,undefined]]){
+test('reject hints, other runs, mismatching quotes, fields, tags, version and unstructured text',async()=>{
+  for(const [load,a] of [[false,save],[true,{...save,sources:[{id:'s9',quote:'使用纯中文'}]}],[true,{...save,sources:[{id:'s3',quote:'使用英文名称'}]}],[true,{...save,tags:[]}],[true,{...save,scope:'system'}],[true,{...save,extra:1}],[true,{...save,action:'update',id:'m-1',expectedVersion:1}],[true,{action:'skip',reason:'duplicate',id:'bad'}],[false,undefined]]){
     const h=harness(async(_,b)=>{await b.evidence.search('命名');if(load)await open(b);return {...done(a),output:[{type:'text',text:JSON.stringify(save)}]};});
     assert.deepEqual(await h.run(),{action:'skip',reason:'invalid'});assert.equal(h.caps.size,0);
   }
@@ -95,7 +95,8 @@ test('extra citations are trimmed to the first four and still face every check',
   const r=await trimmed.run();
   assert.deepEqual([r.action,r.sources.length,r.sourceIds],['save',4,['s31','s32','s33','s34']],'the fifth citation is dropped, the first four commit');
   const repeated=harness(async(_,b)=>{openedRows(b);return done({...save,sources:[five[0],five[0],five[2],five[3],five[4]]});});
-  assert.deepEqual(await repeated.run(),{action:'skip',reason:'invalid'},'a repeated row among the kept four is still fatal');
+  const r2=await repeated.run();
+  assert.deepEqual([r2.action,r2.sourceIds],['save',['s31','s33','s34']],'a repeated row among the kept four is cited once, by its first quote');
   const unread=harness(async(_,b)=>{await open(b);return done({...save,sources:[save.sources[0],{id:'s9',quote:'从未打开的来源'}]});});
   assert.deepEqual(await unread.run(),{action:'skip',reason:'invalid'},'an unopened citation is still fatal');
 });
@@ -104,4 +105,14 @@ test('no correction round when less than sixty seconds remain',async t=>{
   let n=0;
   const h=harness(async(_,b)=>{n++;await open(b);if(n===1)t.mock.timers.tick(245000);return done(long);});
   assert.deepEqual(await h.run(),{action:'skip',reason:'invalid'});assert.equal(n,1);
+});
+
+test('null extras from the flat schema are ignored; a second quote from a cited row keeps only the first',async()=>{
+  const padded={action:'save',reason:null,id:null,expectedVersion:null,question:null,text:save.text,tags:save.tags,sources:[save.sources[0],{id:'s3',quote:'命名规则使用纯中文'}]};
+  const ok=harness(async(_,b)=>{await open(b);return done(padded);});
+  assert.deepEqual(await ok.run(),{...save,sourceIds:['s3']});
+  for(const a of [{...padded,reason:'no-evidence'},{...padded,action:'update',id:null,expectedVersion:null,text:save.text,tags:save.tags,sources:save.sources},{...padded,action:'update',id:known.id,expectedVersion:null,text:save.text,tags:save.tags,sources:save.sources}]){
+    const h=harness(async(_,b)=>{await open(b);return done(a);});
+    assert.deepEqual(await h.run(),{action:'skip',reason:'invalid'},JSON.stringify(a));
+  }
 });
