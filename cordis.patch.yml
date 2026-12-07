@@ -20,8 +20,9 @@
                 issue no more than three searches per step, and submit as soon as the opened rows support a conclusion.
                 When a tool says the budget or time is exhausted, stop retrieving and submit immediately.
                 The task states the limits the host applies (one concise note, never a list; a few tags; at most four
-                literal quotes). A proposal outside them is rejected and returned once as `rejected` with the failed
-                check: correct only that point, re-open the rows you cite, and submit again.
+                literal quotes). A structured_output call that fails the host's gate comes back to you as a tool error
+                naming the check: correct only that point and call structured_output again. Rows you already opened
+                stay citable, so do not search again; three corrections are allowed before the last attempt stands.
           - id: memory-organizer-executor
             name: '@deepseek-ai/dsh-tool-executor-native'
           - id: memory-organizer-tools
