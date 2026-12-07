@@ -119,11 +119,12 @@ test('a bad structured_output call is a tool error for the same child: the gate 
   const stats=[],invalid=[];const long={...save,text:'命名规则使用纯中文。'.repeat(60)};
   const h=harness(async(_,b)=>{await open(b);
     assert.match(h.structured(long),/^Rejected \(note-text\): text must be one concise note of 4-480 characters.*Call structured_output again/u);
-    assert.match(h.structured({...save,sources:[{id:'s9',quote:'使用纯中文'}]}),/^Rejected \(source-not-read\)/u);
+    assert.match(h.structured({...save,sources:[{id:'s9',quote:'使用纯中文'}]}),/^Rejected \(source-not-read\): every source id must be a row returned by read_around.*open it with read_around first/u);
+    assert.match(h.structured({...save,text:'命名规则改完后用 git commit 提交。'}),/^Rejected \(note-text\): text must not contain a runnable command.*describe the step in words/u,'a command is reported as a command, not as length');
     assert.equal(h.structured({action:'skip',reason:'no-evidence'}),undefined,'a skip is never held back');
     assert.equal(h.structured(long,{session:{id:'another-child'}}),undefined,'another agent is not gated');
     assert.equal(h.structured(save),undefined,'the corrected call passes');return done(save);},{extra:{onStats:s=>stats.push(s),onInvalid:e=>invalid.push(e)}});
-  assert.deepEqual(await h.run(),{...save,sourceIds:['s3']});assert.equal(stats[0].rejections,2);assert.deepEqual(invalid,[]);
+  assert.deepEqual(await h.run(),{...save,sourceIds:['s3']});assert.equal(stats[0].rejections,3);assert.deepEqual(invalid,[]);
   assert.equal(h.guards.length,0,'the guard is unsubscribed when the worker settles');assert.deepEqual(h.events,['bind','start','unbind','dispose']);
 });
 test('the gate lets the call through after three corrections or within thirty seconds of the deadline, and the settled verdict reports it',async t=>{

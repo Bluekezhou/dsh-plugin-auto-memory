@@ -38,7 +38,7 @@ export function createGate({childId,opened,shown,alias,stats,deadline,isCurrent}
     const verdict=validate(exec.arguments,{opened,shown,alias});
     if(verdict.ok)return undefined;
     stats.rejections=++rejections;
-    return `Rejected (${verdict.check}): ${hint(verdict.check)}. Call structured_output again with the corrected arguments; rows you already opened remain citable.`;
+    return `Rejected (${verdict.check}): ${hint(verdict.check,verdict.detail)}. Call structured_output again with the corrected arguments; rows you already opened remain citable.`;
   };
   gate.attach=tools=>{if(typeof tools?.guard!=='function')return;gate.detach=tools.guard(gate);};
   gate.detach=undefined;
