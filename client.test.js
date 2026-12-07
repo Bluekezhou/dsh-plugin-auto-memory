@@ -291,3 +291,20 @@ test('a hidden prompt stays hidden after the dock remounts or the page reloads',
   const fresh=taskFixture(async()=>({ok:true,json:async()=>[{...row,version:4}]}),false,'zh',{clock,storage});await flush();
   assert.equal(nodes(fresh.drawCard(),'small')[0].children[0],'10 秒后自动隐藏','a new version is a new prompt');fresh.close();
 });
+test('an answered question never comes back; its acknowledgement is read-only',async t=>{
+  const row={id:'q',version:1,text:'Question',options:[{label:'Yes',value:'yes'}]};
+  let cards=[row],posts=0;
+  const dock=taskFixture(async(_,opts)=>{
+    if(opts.method==='POST'){posts++;return {ok:true,status:204};} // a slow handler: the question is still listed for a while
+    return {ok:true,json:async()=>cards.map(c=>({...c}))};
+  });t.after(dock.close);
+  await flush();assert.equal(nodes(dock.drawCard(),'button').length,1);
+  await nodes(dock.drawCard(),'button')[0].props.onClick();
+  assert.equal(posts,1);assert.equal(dock.draw(),null,'the click hides the question at once');
+  await [...dock.listeners][0]();assert.equal(dock.draw(),null,'a poll still listing the answered version does not revive it');
+  dock.reopen();await flush();assert.equal(dock.draw(),null,'nor does a remount');
+  cards=[{id:'q',version:2,text:'已收到，正在处理…',options:[]}];await [...dock.listeners][0]();
+  let ui=dock.drawCard();assert.equal(nodes(ui,'p')[0].children[0],'已收到，正在处理…');assert.equal(nodes(ui,'button').length,0);
+  cards=[{id:'q',version:3,text:'已新增记忆：x',options:[],remainingMs:8000}];await [...dock.listeners][0]();
+  assert.equal(nodes(dock.drawCard(),'p')[0].children[0],'已新增记忆：x');assert.equal(nodes(dock.drawCard(),'button').length,0);
+});

@@ -27,8 +27,17 @@ test('web controls update the same task without entering the agent; no cross-ses
  const [card]=tasks.list(s.id);assert.equal(tasks.list('other').length,0);for(const [sid,version,value] of [['other',card.version,'system'],[s.id,0,'system'],[s.id,card.version,'anything']])assert.equal(await tasks.act(sid,card.id,version,value,'web'),false);
  assert.deepEqual(await Promise.all([tasks.act(s.id,card.id,card.version,'system','web'),tasks.act(s.id,card.id,card.version,'system','web')]),[true,false]);assert.equal(n,1);const [done]=tasks.list(s.id);assert.equal(done.id,card.id);assert.equal(done.text,'已保存');assert.deepEqual(done.options,[]);
 });
-test('Feishu callback is bound to an inbound epoch and a single card; Web cannot redeem it',async t=>{const {s,tasks,services}=setup(t);let channel=Symbol(),cb,updates=0;services.feishuInboundReceipts={channelOf:()=>channel,async task(session,mid,c,f){assert.equal(session,s);assert.equal(mid,'q');cb=f;return {update(){updates++},close(){}}}};tasks.observe(s,'q',channel);await tasks.publish(s,'q',form,async()=>{await tasks.deliver(s,'q','ok');return true});assert.deepEqual(tasks.list(s.id),[]);assert.equal(await cb('system'),true);assert.equal(updates,1);assert.equal(await cb('system'),false);
- tasks.observe(s,'z',channel);channel=Symbol();await assert.rejects(tasks.publish(s,'z',form,()=>true));});
+test('Feishu callback is bound to an inbound epoch and a single card; Web cannot redeem it',async t=>{const {s,tasks,services}=setup(t);let channel=Symbol(),cb,updates=[],release;
+  services.feishuInboundReceipts={channelOf:()=>channel,async task(session,mid,c,f){assert.equal(session,s);assert.ok(['q','fast'].includes(mid));cb=f;return {update(card,handle){updates.push([card.text,card.options.length,typeof handle])},close(){}}}};
+  tasks.observe(s,'q',channel);await tasks.publish(s,'q',form,async()=>{await new Promise(r=>{release=r;});await tasks.deliver(s,'q','ok');return true});assert.deepEqual(tasks.list(s.id),[]);
+  const answered=cb('system');await new Promise(r=>setTimeout(r,0));
+  assert.deepEqual(updates,[['已收到，正在处理…',0,'undefined']],'a slow handler: the answered Feishu card loses its buttons first');
+  release();assert.equal(await answered,true);assert.deepEqual(updates.at(-1),['ok',0,'undefined'],'the receipt then replaces the acknowledgement');
+  assert.equal(await cb('system'),false,'the spent callback stays spent');
+  // A handler that answers at once sends only its receipt: no acknowledgement flash.
+  tasks.observe(s,'fast',channel);const before=updates.length;await tasks.publish(s,'fast',form,async()=>{await tasks.deliver(s,'fast','已保存');return true});
+  assert.equal(await cb('system'),true);assert.deepEqual(updates.slice(before),[['已保存',0,'undefined']]);
+  tasks.observe(s,'z',channel);channel=Symbol();await assert.rejects(tasks.publish(s,'z',form,()=>true));});
 test('expired and disposed tasks cannot execute',async t=>{const {s,tasks,expire}=setup(t);tasks.observe(s,'id','web');await tasks.publish(s,'id',form,()=>assert.fail());const [c]=tasks.list(s.id);expire();assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),false);assert.deepEqual(tasks.list(s.id),[])});
 test('a newer web question retires older unanswered questions; receipts stay; a card expires with its dialog step',async t=>{
  const {s,tasks,setTime}=setup(t,60000);
@@ -65,8 +74,14 @@ test('a slow handler is acknowledged promptly and its result arrives later',asyn
  const [c]=tasks.list(s.id);
  assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),true);
  assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),false,'the answer stays claimed');
+ // While the handler runs, a poll must not get the question's buttons back.
+ const [waiting]=tasks.list(s.id);
+ assert.equal(waiting.id,c.id);assert.notEqual(waiting.version,c.version);
+ assert.deepEqual([waiting.text,waiting.options,waiting.remainingMs],['已收到，正在处理…',[],undefined],'a read-only acknowledgement, not a result card');
+ assert.equal(await tasks.act(s.id,waiting.id,waiting.version,'system','web'),false,'the acknowledgement has no controls to answer');
  finish();await new Promise(r=>setTimeout(r,5));
- assert.equal(tasks.list(s.id)[0].text,'已新增记忆：x');
+ const [result]=tasks.list(s.id);
+ assert.equal(result.text,'已新增记忆：x');assert.ok(result.remainingMs>0&&result.remainingMs<=8000,"the handler's receipt replaces the acknowledgement and hides after eight seconds");
 });
 test('a handler that refuses synchronously is still reported as refused',async t=>{
  const s={id:'origin'};const services={agents:new Map([[s.id,{session:s}]])};

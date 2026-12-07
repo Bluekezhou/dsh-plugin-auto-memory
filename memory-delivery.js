@@ -37,12 +37,15 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000,ackMs=ACK_MS}=
     if(addressHint)for(const other of sessions.get(session).values())if(other!==r && other.addressHint)drop(other);
     r.addressHint=addressHint;
     const cancelled=r.channel==='web' && !interactive && body.cancelled===true;
-    const settled=r.channel==='web' && !interactive && r.answered===true;
+    // An acknowledgement of an answer is not a result: it stays until the handler's
+    // own receipt replaces it, and keeps the task open so that receipt is accepted.
+    const accepted=body.accepted===true && !interactive;
+    const settled=r.channel==='web' && !interactive && r.answered===true && !accepted;
     const transient=addressHint || cancelled || settled;
     // A card never outlives the dialog step that can answer it.
     const life=transient?Math.min(ttl,addressHint?6000:cancelled?4000:RESULT_MS):Number.isSafeInteger(body.expiresInMs)&&body.expiresInMs>0?Math.min(ttl,body.expiresInMs):ttl;
-    r.card=card;r.until=now()+life;r.done=!interactive;
-    if(transient)r.transient=true;
+    r.card=card;r.until=now()+life;r.done=!interactive && !accepted;
+    r.transient=transient;
     const handle=value=>act(session.id,r.id,version,value,r.channel);
     const write=async()=>{
       if(!valid(r)||version!==r.version)return;
@@ -60,9 +63,18 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000,ackMs=ACK_MS}=
     if(!r.card.input&&!r.card.options.some(o=>o.value===value))return false;
     const fn=r.fn;r.fn=null; // reserve before the first await; duplicate clicks lose
     r.answered=true;
+    // The answered question is never served again while the handler works in the
+    // background: a poll must not bring its buttons back. The acknowledgement keeps
+    // the task open for the handler's own receipt, which replaces it.
+    const accepted=publish(r.session,r.mid,{text:'已收到，正在处理…',options:[],accepted:true}).catch(()=>{});
+    const shown=r.version; // the acknowledgement's version, set synchronously by publish
     const run=(async()=>{
-      try{const ok=await fn(value);if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:ok===false?'这个提示已过期或已被新的提示替代，没有执行任何操作。':'此操作已处理。',options:[]});return ok!==false;}
-      catch{if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:'未能确认操作结果，请重新核对记忆状态。',options:[]}).catch(()=>{});return false;}
+      try{
+        const ok=await fn(value);
+        if(valid(r)&&r.version===shown)await publish(r.session,r.mid,{text:ok===false?'这个提示已过期或已被新的提示替代，没有执行任何操作。':'此操作已处理。',options:[]});
+        return ok!==false;
+      }
+      catch{if(valid(r)&&r.version===shown)await publish(r.session,r.mid,{text:'未能确认操作结果，请重新核对记忆状态。',options:[]}).catch(()=>{});return false;}
     })();
     // A handler that rejects does so synchronously; one still running has claimed the
     // answer, so acknowledge it and let its result card arrive on the next refresh.

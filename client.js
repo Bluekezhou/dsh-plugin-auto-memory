@@ -278,7 +278,9 @@ window.__ModuleLoader__.load({
               headers: { 'Content-Type': 'application/json', 'X-Auto-Memory-Task': '1' }, body: JSON.stringify({ sessionId, id, version, value }) });
             if (!stopped && !r.ok) tell(r.status === 409 ? 'stale' : 'taskError');
             if (!stopped && [401, 403].includes(r.status)) setCards([]);
-            else if (!stopped && (r.ok || r.status === 409)) setCards(prev => prev.filter(c => c.id !== id));
+            // The server retired this version when it took the answer; a poll that
+            // still returns it must not bring its buttons back.
+            else if (!stopped && (r.ok || r.status === 409)) { bury(cardKey(card)); setCards(prev => prev.filter(c => c.id !== id)); }
           } catch { if (!stopped) tell('taskError'); }
           finally { clearTimeout(timeout); write = null; if (!stopped) { setPending(null); setOffline(true); void refresh(); } }
         };
@@ -286,7 +288,8 @@ window.__ModuleLoader__.load({
         return () => { stopped = true; clearTimeout(tick); clearTimeout(notice); protect.current=null; clearExpiry(); clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
       }, [sessionId]);
       const now = performance.now();
-      const shown = cards.filter(c => c.autoDismiss !== true || clocks.current.get(cardKey(c)) > now);
+      // A tombstone (0) is a prompt that hid or was answered: it never comes back.
+      const shown = cards.filter(c => clocks.current.get(cardKey(c)) !== 0 && (c.autoDismiss !== true || clocks.current.get(cardKey(c)) > now));
       return shown.length || message ? h('section', { className: 'dsh-memory-tasks', 'aria-label': t('taskTitle') }, h('style', null, taskCss),
         message && h('aside', null, h('p', { role: 'status' }, t(message)), h('button', { type: 'button', onClick: () => setMessage('') }, t('dismiss'))),
         offline && !!shown.length && h('p', { role: 'status' }, t('offline')),
