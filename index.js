@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { createStorage, StorageError } from './storage-health.js';
 import { isSafe } from './engine.js';
 import { recallJev } from './jev.js';
@@ -21,9 +23,12 @@ import {memoryAddressBody} from './intent-jev.js';
 import {createIntentAnalysis} from './intent-analysis.js';
 
 const source = 'auto-memory';
-// The loaded manifest version: a reload by the host's HMR logs it, so the
-// journal shows which build a running instance actually imported.
+// The loaded manifest version plus the Git build it came from: a reload by the
+// host's HMR logs both, so the journal shows which build a running instance
+// actually imported. Linked development checkouts resolve to e.g. v0.6.8-2-g72ee615;
+// an installed copy without Git falls back to the manifest version alone.
 const version = createRequire(import.meta.url)('./package.json').version;
+const build = () => new Promise((resolve, reject) => execFile('git', ['-C', fileURLToPath(new URL('.', import.meta.url)), 'describe', '--always', '--dirty', '--abbrev=7'], { timeout: 2000 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim())));
 
 function humanText(m) {
   if (m?.role !== 'user' || m.source?.kind !== 'user' || m.source.principal !== undefined ||
@@ -33,7 +38,7 @@ function humanText(m) {
 }
 
 export async function apply(ctx) {
-  console.info(`[auto-memory] loaded v${version}`);
+  console.info(`[auto-memory] loaded v${version}${await build().then(id => ` (${id})`, () => '')}`);
   const storage = createStorage(ctx);
   installSettings(ctx, storage.getHealth);
   const tasks=createMemoryTasks(ctx);
