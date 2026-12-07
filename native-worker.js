@@ -20,11 +20,13 @@ const memory=n=>n&&typeof n.id==='string'&&/^[\w-]{1,64}$/u.test(n.id)&&Number.i
 function validate(a,opened,known,shown,alias,invalid){
   if(!a || typeof a!=='object' || Array.isArray(a))return invalid('response-shape');
   if('scope' in a || 'scopeSource' in a)return invalid('scope-forbidden');
+  // The output schema is flat, so models often echo text/tags/sources on a skip or
+  // clarify. Those extras commit nothing and are dropped; only the decisive fields count.
   if(a.action==='skip'){
-    if(a.reason==='duplicate')return fields(a,['action','reason','id'])&&shown.some(n=>n.id===a.id)?skip('duplicate'):invalid('duplicate-not-known');
-    return fields(a,['action','reason'])&&['no-evidence','non-durable'].includes(a.reason)?skip(a.reason):invalid('skip-reason');
+    if(a.reason==='duplicate')return shown.some(n=>n.id===a.id)?skip('duplicate'):invalid('duplicate-not-known');
+    return ['no-evidence','non-durable'].includes(a.reason)?skip(a.reason):invalid('skip-reason');
   }
-  if(a.action==='clarify')return fields(a,['action','question'])&&isSafe(a.question)&&a.question.trim()&&a.question.length<=240?{action:'clarify',question:a.question.trim()}:invalid('clarify-question');
+  if(a.action==='clarify')return typeof a.question==='string'&&isSafe(a.question)&&a.question.trim()&&a.question.length<=240?{action:'clarify',question:a.question.trim()}:invalid('clarify-question');
   const update=a.action==='update';
   if(!update && a.action!=='save')return invalid('response-shape');
   if(!fields(a,['action','text','tags','sources',...(update?['id','expectedVersion']:[])]))return invalid('response-shape');

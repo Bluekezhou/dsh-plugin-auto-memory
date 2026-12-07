@@ -2,7 +2,10 @@ import {randomUUID} from 'node:crypto';
 
 // UI-only state: no session.append, agent.inject, followup, or tool registration.
 // Records and callback capabilities are scoped to one live session instance and origin.
-export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
+// After the user answers a card, later results on that task are shown briefly and then
+// hidden, and the POST is acknowledged without waiting for a slow model extraction.
+export const RESULT_MS=8000, ACK_MS=1500;
+export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000,ackMs=ACK_MS}={}) {
   const tasks=new Map(), sessions=new WeakMap(); let stopped=false;
   const agents=()=>ctx.get?.('agents');
   const live=s=>!stopped && !!s && agents()?.get(s.id)?.session===s && !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(s.id);
@@ -33,9 +36,11 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
     const addressHint=r.channel==='web' && !interactive && body.addressHint===true;
     if(addressHint)for(const other of sessions.get(session).values())if(other!==r && other.addressHint)drop(other);
     r.addressHint=addressHint;
-    const transient=addressHint || (r.channel==='web' && !interactive && body.cancelled===true);
+    const cancelled=r.channel==='web' && !interactive && body.cancelled===true;
+    const settled=r.channel==='web' && !interactive && r.answered===true;
+    const transient=addressHint || cancelled || settled;
     // A card never outlives the dialog step that can answer it.
-    const life=transient?Math.min(ttl,addressHint?6000:4000):Number.isSafeInteger(body.expiresInMs)&&body.expiresInMs>0?Math.min(ttl,body.expiresInMs):ttl;
+    const life=transient?Math.min(ttl,addressHint?6000:cancelled?4000:RESULT_MS):Number.isSafeInteger(body.expiresInMs)&&body.expiresInMs>0?Math.min(ttl,body.expiresInMs):ttl;
     r.card=card;r.until=now()+life;r.done=!interactive;
     if(transient)r.transient=true;
     const handle=value=>act(session.id,r.id,version,value,r.channel);
@@ -54,8 +59,15 @@ export function createMemoryTasks(ctx,{now=Date.now,ttl=15*60_000}={}) {
     const r=tasks.get(id);if(!r||r.session.id!==sid||!valid(r)||r.channel!==channel||r.version!==version||!r.fn||typeof value!=='string'||!value.trim()||value.length>2000)return false;
     if(!r.card.input&&!r.card.options.some(o=>o.value===value))return false;
     const fn=r.fn;r.fn=null; // reserve before the first await; duplicate clicks lose
-    try{const ok=await fn(value);if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:ok===false?'这个提示已过期或已被新的提示替代，没有执行任何操作。':'此操作已处理。',options:[]});return ok!==false;}
-    catch{if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:'未能确认操作结果，请重新核对记忆状态。',options:[]}).catch(()=>{});return false;}
+    r.answered=true;
+    const run=(async()=>{
+      try{const ok=await fn(value);if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:ok===false?'这个提示已过期或已被新的提示替代，没有执行任何操作。':'此操作已处理。',options:[]});return ok!==false;}
+      catch{if(valid(r)&&r.version===version)await publish(r.session,r.mid,{text:'未能确认操作结果，请重新核对记忆状态。',options:[]}).catch(()=>{});return false;}
+    })();
+    // A handler that rejects does so synchronously; one still running has claimed the
+    // answer, so acknowledge it and let its result card arrive on the next refresh.
+    let timer;const ack=new Promise(resolve=>{timer=setTimeout(resolve,ackMs,true);timer.unref?.();});
+    try{return await Promise.race([run,ack]);}finally{clearTimeout(timer);}
   }
   function list(sid){const s=agents()?.get(sid)?.session;if(!live(s))return [];return [...(sessions.get(s)?.values()??[])].filter(r=>r.channel==='web'&&valid(r)&&r.card).slice(-12).map(r=>({...structuredClone(r.card),...(r.transient && {remainingMs:Math.max(0,r.until-now())})}));}
   function clear(s){for(const r of sessions.get(s)?.values()??[])drop(r)}

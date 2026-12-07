@@ -35,6 +35,21 @@ test('supports updates at current version, clarifications, duplicate and skip',a
     const h=harness(async(_,b)=>{await open(b);return done(a);});const r=await h.run();assert.equal(r.action,a.action);if(a.action==='update')assert.equal(r.expectedVersion,2);if(a.action==='skip')assert.equal(r.reason,a.reason);
   }
 });
+test('skip and clarify ignore echoed note fields but still require their decisive field',async()=>{
+  const echo={text:'这是一次性的开发任务，不写入长期记忆。',tags:['notify'],sources:[{id:'s3',quote:'使用纯中文'}]};
+  for(const [a,expected] of [
+    [{action:'skip',reason:'non-durable',...echo},{action:'skip',reason:'non-durable'}],
+    [{action:'skip',reason:'no-evidence',...echo},{action:'skip',reason:'no-evidence'}],
+    [{action:'skip',reason:'duplicate',id:known.id,...echo},{action:'skip',reason:'duplicate'}],
+    [{action:'clarify',question:'请选择具体结论。',...echo},{action:'clarify',question:'请选择具体结论。'}],
+    [{action:'skip',...echo},{action:'skip',reason:'invalid'}],
+    [{action:'skip',reason:'non-durable',scope:'system'},{action:'skip',reason:'invalid'}],
+    [{action:'clarify',...echo},{action:'skip',reason:'invalid'}],
+  ]){
+    const h=harness(async(_,b)=>{await open(b);return done(a);});
+    assert.deepEqual(await h.run(),expected,JSON.stringify(a));
+  }
+});
 test('aborted published child is cancelled through dispose and never commits',async()=>{
   const ac=new AbortController();let finish,started;const start=new Promise(r=>{started=r;});
   const h=harness(()=>{started();return new Promise(r=>{finish=r;});},{signal:ac.signal,dispose:()=>finish(done(save))});

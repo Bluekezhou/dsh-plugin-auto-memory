@@ -48,3 +48,29 @@ test('a stale answer explains that nothing was done',async t=>{
  assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),false);
  assert.equal(tasks.list(s.id)[0].text,'这个提示已过期或已被新的提示替代，没有执行任何操作。');
 });
+test('after an answer, the result card hides after eight seconds; unanswered receipts stay',async t=>{
+ const {s,tasks,setTime}=setup(t,60000);for(const id of ['asked','plain'])tasks.observe(s,id,'web');
+ await tasks.deliver(s,'plain','记忆意图判定不可用');
+ await tasks.publish(s,'asked',form,async()=>{await tasks.deliver(s,'asked','未保存：这不是需要长期保留的约定。');return true;});
+ const card=tasks.list(s.id).find(c=>c.text===form.text);
+ assert.equal(await tasks.act(s.id,card.id,card.version,'system','web'),true);
+ assert.deepEqual(tasks.list(s.id).map(c=>[c.text,c.remainingMs]).sort(),[['未保存：这不是需要长期保留的约定。',8000],['记忆意图判定不可用',undefined]]);
+ setTime(8000);assert.deepEqual(tasks.list(s.id).map(c=>c.text),['记忆意图判定不可用']);
+});
+test('a slow handler is acknowledged promptly and its result arrives later',async t=>{
+ const s={id:'origin'};const services={agents:new Map([[s.id,{session:s}]])};
+ const tasks=createMemoryTasks({get:k=>services[k]},{ackMs:5});t.after(tasks.close);tasks.observe(s,'m','web');
+ let finish;const done=new Promise(r=>{finish=r;});
+ await tasks.publish(s,'m',form,async()=>{await done;await tasks.deliver(s,'m','已新增记忆：x');return true;});
+ const [c]=tasks.list(s.id);
+ assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),true);
+ assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),false,'the answer stays claimed');
+ finish();await new Promise(r=>setTimeout(r,5));
+ assert.equal(tasks.list(s.id)[0].text,'已新增记忆：x');
+});
+test('a handler that refuses synchronously is still reported as refused',async t=>{
+ const s={id:'origin'};const services={agents:new Map([[s.id,{session:s}]])};
+ const tasks=createMemoryTasks({get:k=>services[k]},{ackMs:5});t.after(tasks.close);tasks.observe(s,'m','web');
+ await tasks.publish(s,'m',form,async()=>false);const [c]=tasks.list(s.id);
+ assert.equal(await tasks.act(s.id,c.id,c.version,'system','web'),false);
+});

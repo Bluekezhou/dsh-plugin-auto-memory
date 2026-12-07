@@ -211,7 +211,9 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const url = `/api/auto-memory/tasks?sessionId=${encodeURIComponent(sessionId)}`;
         const base = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
-        let read, write, timer, stopped = false, expiryTimers = [];
+        let read, write, timer, notice, stopped = false, expiryTimers = [];
+        // Submission notices are informational; they leave on their own like result cards.
+        const tell = key => { clearTimeout(notice); setMessage(key); if (key) notice = setTimeout(() => { if (!stopped) setMessage(''); }, 8000); };
         // Finite deadlines count down; Infinity protects a draft/submission, 0 is a tombstone.
         const deadlines = clocks.current;
         let tick, visible = [];
@@ -269,19 +271,19 @@ window.__ModuleLoader__.load({
           if (write || stopped || (card.autoDismiss === true && deadlines.get(cardKey(card)) <= performance.now())) return;
           protect.current(card);
           clearTimeout(timer); read?.abort(); read = null;
-          const c = new AbortController(); write = c; setPending({ id, version, key }); setMessage('');
+          const c = new AbortController(); write = c; setPending({ id, version, key }); tell('');
           const timeout = setTimeout(() => c.abort(), 30000);
           try {
             const r = await fetch('/api/auto-memory/tasks', { ...base, method: 'POST', signal: c.signal,
               headers: { 'Content-Type': 'application/json', 'X-Auto-Memory-Task': '1' }, body: JSON.stringify({ sessionId, id, version, value }) });
-            if (!stopped && !r.ok) setMessage(r.status === 409 ? 'stale' : 'taskError');
+            if (!stopped && !r.ok) tell(r.status === 409 ? 'stale' : 'taskError');
             if (!stopped && [401, 403].includes(r.status)) setCards([]);
             else if (!stopped && (r.ok || r.status === 409)) setCards(prev => prev.filter(c => c.id !== id));
-          } catch { if (!stopped) setMessage('taskError'); }
+          } catch { if (!stopped) tell('taskError'); }
           finally { clearTimeout(timeout); write = null; if (!stopped) { setPending(null); setOffline(true); void refresh(); } }
         };
         void refresh(); document.addEventListener('visibilitychange', refresh);
-        return () => { stopped = true; clearTimeout(tick); protect.current=null; clearExpiry(); clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
+        return () => { stopped = true; clearTimeout(tick); clearTimeout(notice); protect.current=null; clearExpiry(); clearTimeout(timer); read?.abort(); write?.abort(); action.current = null; document.removeEventListener('visibilitychange', refresh); };
       }, [sessionId]);
       const now = performance.now();
       const shown = cards.filter(c => c.autoDismiss !== true || clocks.current.get(cardKey(c)) > now);
