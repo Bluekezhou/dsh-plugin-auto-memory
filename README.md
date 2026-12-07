@@ -109,7 +109,7 @@ journalctl --user -u dsh.service --since '24 hours ago' -o cat --no-pager | node
 
 召回继续使用 2 秒预算。意图分类独立使用 6 秒预算；如需调整，可给 DSH 宿主进程设置 `DSH_AUTO_MEMORY_INTENT_TIMEOUT_MS`（1000–30000 的整数毫秒，非法值回落到 6000）。更改服务环境后需重新加载相应进程。分类不会因超时自动重试。
 
-使用 systemd journal 的主机可运行 `journalctl --since today -o cat -g '\[memory-intent\]'`。分类失败仍保留 `reason`；新版 `diagnostic.failure` 区分 `timeout`（本地期限耗尽）、`aborted`（调用方取消）、`http`（见 `httpStatus`）、`network`（没有可用 HTTP 响应）、`invalid_response`、`configuration` 和 `unknown`。`model`、`host` 来自该次调用的配置，仅记录安全标识；不会输出密钥、完整 URL、正文或原始异常。`timeoutMs` 是配置的期限，`elapsedMs` 是实际耗时，耗时接近期限不等于确认超时。旧记录无法反推具体故障。将上述命令的输出传给 `node intent-report.js` 可查看 `byJevFailure` 和 `byJevHttpStatus` 汇总。
+使用 systemd journal 的主机可运行 `journalctl --since today -o cat -g '\[memory-intent\]'`。插件加载时（进程启动或宿主 HMR 重载）写入一行 `[auto-memory] loaded v<版本>`，`journalctl --since today -o cat -g '\[auto-memory\] loaded'` 可确认运行中的实例实际导入了哪个版本；链接安装的包改动文件后，在插件管理器里禁用再启用即触发 profile 重组、重新导入改动过的模块，无需重启 DSH。分类失败仍保留 `reason`；新版 `diagnostic.failure` 区分 `timeout`（本地期限耗尽）、`aborted`（调用方取消）、`http`（见 `httpStatus`）、`network`（没有可用 HTTP 响应）、`invalid_response`、`configuration` 和 `unknown`。`model`、`host` 来自该次调用的配置，仅记录安全标识；不会输出密钥、完整 URL、正文或原始异常。`timeoutMs` 是配置的期限，`elapsedMs` 是实际耗时，耗时接近期限不等于确认超时。旧记录无法反推具体故障。将上述命令的输出传给 `node intent-report.js` 可查看 `byJevFailure` 和 `byJevHttpStatus` 汇总。
 
 ### 排查 `@memory` 未执行
 

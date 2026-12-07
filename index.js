@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { createStorage, StorageError } from './storage-health.js';
 import { isSafe } from './engine.js';
 import { recallJev } from './jev.js';
@@ -20,6 +21,9 @@ import {memoryAddressBody} from './intent-jev.js';
 import {createIntentAnalysis} from './intent-analysis.js';
 
 const source = 'auto-memory';
+// The loaded manifest version: a reload by the host's HMR logs it, so the
+// journal shows which build a running instance actually imported.
+const version = createRequire(import.meta.url)('./package.json').version;
 
 function humanText(m) {
   if (m?.role !== 'user' || m.source?.kind !== 'user' || m.source.principal !== undefined ||
@@ -29,6 +33,7 @@ function humanText(m) {
 }
 
 export async function apply(ctx) {
+  console.info(`[auto-memory] loaded v${version}`);
   const storage = createStorage(ctx);
   installSettings(ctx, storage.getHealth);
   const tasks=createMemoryTasks(ctx);
