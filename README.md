@@ -135,6 +135,8 @@ journalctl --user --since today -o cat --no-pager -g '^\[memory-intent\].*"reade
 
 记忆整理子代理使用当前会话模型，单次最多运行 300 秒，最多 16 次检索（`read_around` 与 `search_session` 合计；参数非法的调用不计数）。检索次数用完或剩余不足 30 秒时，工具会要求模型立即用已读内容提交结论。`search_session` 的 `beforeSeq` 超过触发消息时按触发消息处理。整理期限之外，外层任务再预留 30 秒用于读取会话日志。
 
+任务 JSON 带 `limits`，写明宿主校验用的同一组数字：正文是一条 4–480 字的约定（不是清单），标签 1–6 个、每个不超过 32 字，来源 1–4 条、每条是本轮打开过的原文里 4–240 字的逐字引用，不得带 `scope`/`scopeSource`。来源超过 4 条时只保留前 4 条再逐条校验（引用不存在、重复或未打开仍然致命）。提案未通过校验时不会直接失败：剩余时间不少于 60 秒就把被拒的检查点作为 `rejected` 回传给模型重跑一轮（仅一轮，新的一轮必须重新打开引用的行），`extraction.round` 记录 0 或 1；两轮都未通过才回执 `invalid`。
+
 维护失败事件带有 `code`，取值与回执括号中的代码一致（如 `timeout`、`transport`、`invalid`）；`elapsedMs`、`steps`、`calls` 分别是子代理耗时、模型步数和已计数的检索次数。成功的保存事件也记录这三项。例如 `{"outcome":"failed","reason":"model-unavailable","code":"timeout","elapsedMs":300004,"steps":9,"calls":16}` 表示检索用满后仍未在期限内提交。可用 `journalctl --user -u dsh.service --since today -o cat -g '"stage":"maintain"'` 查看；汇总报告的 `byMaintainCode` 按代码计数，`latency.maintain` 给出耗时分位。旧事件没有这些字段。
 
 Web 会话中的保存确认、范围和来源选择卡从显示时开始倒数 10 秒。无操作则收起提示，不等同于确认保存、取消或撤回；需要时可重新发起保存。此倒计时不改变飞书卡片。

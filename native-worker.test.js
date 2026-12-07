@@ -71,3 +71,37 @@ test('caller cancellation is unavailable, not timeout; a throwing stats sink is 
   const h=harness(()=>{started();return new Promise(r=>{finish=r;});},{signal:ac.signal,dispose:()=>finish({stopReason:'aborted'}),extra:{onStats:()=>{throw Error('sink');}}});
   const p=h.run();await start;ac.abort();assert.deepEqual(await p,{action:'skip',reason:'unavailable'});
 });
+const long={...save,text:'命名规则使用纯中文。'.repeat(60)};
+test('the task states the gate\'s limits and a rejected note gets one correction round with the check fed back',async()=>{
+  const prompts=[],invalid=[];let n=0;
+  const h=harness(async(task,b)=>{prompts.push(task);await open(b);return done(n++?save:long);},{extra:{onInvalid:e=>invalid.push(e)}});
+  const r=await h.run();
+  assert.equal(r.action,'save','the shortened resubmission commits');
+  assert.equal(n,2);assert.deepEqual(h.events,['bind','start','unbind','dispose','bind','start','unbind','dispose']);assert.equal(h.caps.size,0);
+  assert.match(prompts[0].limits,/4-480 characters/u);assert.equal('rejected' in prompts[0],false);
+  assert.deepEqual(prompts[1].rejected,{check:'note-text',action:'save',advice:prompts[1].rejected.advice});assert.match(prompts[1].rejected.advice,/rows you open in this round/u);
+  assert.deepEqual(invalid,[{round:0,action:'save',check:'note-text'}]);
+});
+test('a second rejection is final: reported as round 1, no third activation',async()=>{
+  const invalid=[];let n=0;
+  const h=harness(async(_,b)=>{n++;await open(b);return done(long);},{extra:{onInvalid:e=>invalid.push(e)}});
+  assert.deepEqual(await h.run(),{action:'skip',reason:'invalid'});
+  assert.equal(n,2);assert.deepEqual(invalid.map(e=>e.round),[0,1]);assert.equal(h.caps.size,0);
+});
+test('extra citations are trimmed to the first four and still face every check',async()=>{
+  const five=[1,2,3,4,5].map(i=>({id:'s3'+i,quote:'引用来源'+i}));
+  const openedRows=b=>{for(const i of [1,2,3,4,5])b.opened.set('s3'+i,{id:'s3'+i,kind:'user',text:'第'+i+'条：引用来源'+i,source:{seq:3}});};
+  const trimmed=harness(async(_,b)=>{openedRows(b);return done({...save,sources:five});});
+  const r=await trimmed.run();
+  assert.deepEqual([r.action,r.sources.length,r.sourceIds],['save',4,['s31','s32','s33','s34']],'the fifth citation is dropped, the first four commit');
+  const repeated=harness(async(_,b)=>{openedRows(b);return done({...save,sources:[five[0],five[0],five[2],five[3],five[4]]});});
+  assert.deepEqual(await repeated.run(),{action:'skip',reason:'invalid'},'a repeated row among the kept four is still fatal');
+  const unread=harness(async(_,b)=>{await open(b);return done({...save,sources:[save.sources[0],{id:'s9',quote:'从未打开的来源'}]});});
+  assert.deepEqual(await unread.run(),{action:'skip',reason:'invalid'},'an unopened citation is still fatal');
+});
+test('no correction round when less than sixty seconds remain',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  let n=0;
+  const h=harness(async(_,b)=>{n++;await open(b);if(n===1)t.mock.timers.tick(245000);return done(long);});
+  assert.deepEqual(await h.run(),{action:'skip',reason:'invalid'});assert.equal(n,1);
+});

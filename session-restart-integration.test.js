@@ -38,7 +38,7 @@ for(const prefix of ['', '@memory '])test(`${prefix || 'implicit '}post-restart 
       const {parent,childId,agentPreset,provider,agentOptions,prompt,signal}=options;
       assert.equal(parent,agent);assert.equal(provider,'spawn');assert.equal(agentPreset,MEMORY_PRESET_ID);assert.equal(options.delivery,'caller');
       assert.deepEqual(agentOptions,{provider:'mock',model:'worker'});const task=JSON.parse(prompt[0].text);
-      assert.deepEqual(task,{request:trigger,known:[],sessionPath:path,triggerSeq:160});lifecycle.push('spawn');
+      const {limits,...rest}=task;assert.match(limits,/1-4, each a literal quote of 4-240 characters/u);assert.deepEqual(rest,{request:trigger,known:[],sessionPath:path,triggerSeq:160});lifecycle.push('spawn');
       const defs=new Map(),childHooks={};let guard;
       const tools={restrict:r=>assert.deepEqual(r,{allow:[]}),register:def=>defs.set(def.name,def),definitions:()=>[...defs.values()],guard:f=>{guard=f;}};
       const child={session:{id:childId,header:{origin:'subagent',parentSession:parent.session.id,agentPreset}},ctx:{get:key=>key==='tools'?tools:undefined,on:(key,fn)=>{childHooks[key]=fn;}}};

@@ -10,8 +10,15 @@ const skip=reason=>({action:'skip',reason});
 // Slow models doing many retrieval rounds need minutes, not seconds.
 export const WORKER_TIMEOUT_MS=300000;
 const fields=(o,keys)=>o && typeof o==='object' && !Array.isArray(o) && Object.keys(o).length===keys.length && keys.every(k=>Object.hasOwn(o,k));
-const note=s=>isSafe(s)&&s===s.trim()&&s.length>=4&&s.length<=480;
-const tags=a=>Array.isArray(a)&&a.length>=1&&a.length<=6&&a.every(s=>isSafe(s)&&/^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} _+#.-]{0,31}$/u.test(s));
+// The gate below applies these numbers, so the task states them to the model and
+// a rejected proposal is told which one it missed. One note is one durable rule.
+export const LIMITS=Object.freeze({textMin:4,textMax:480,tagsMin:1,tagsMax:6,tagMax:32,sourcesMin:1,sourcesMax:4,quoteMin:4,quoteMax:240});
+const note=s=>isSafe(s)&&s===s.trim()&&s.length>=LIMITS.textMin&&s.length<=LIMITS.textMax;
+const tagPattern=new RegExp(`^[\\p{L}\\p{M}\\p{N}][\\p{L}\\p{M}\\p{N} _+#.-]{0,${LIMITS.tagMax-1}}$`,'u');
+const tags=a=>Array.isArray(a)&&a.length>=LIMITS.tagsMin&&a.length<=LIMITS.tagsMax&&a.every(s=>isSafe(s)&&tagPattern.test(s));
+const limits=`text: one note of ${LIMITS.textMin}-${LIMITS.textMax} characters, trimmed; tags: ${LIMITS.tagsMin}-${LIMITS.tagsMax}, each 1-${LIMITS.tagMax} characters; sources: ${LIMITS.sourcesMin}-${LIMITS.sourcesMax}, each a literal quote of ${LIMITS.quoteMin}-${LIMITS.quoteMax} characters copied from a row opened in this activation; never include scope or scopeSource.`;
+// A correction round must still have time to read and submit.
+export const RETRY_MS=60000;
 const key=s=>s.normalize('NFKC').toLowerCase().replace(/[.!。！]+$/u,'').trim();
 const memory=n=>n&&typeof n.id==='string'&&/^[\w-]{1,64}$/u.test(n.id)&&Number.isSafeInteger(n.version)&&n.version>0&&note(n.text)&&tags(n.tags);
 
@@ -32,14 +39,15 @@ function validate(a,opened,known,shown,alias,invalid){
   if(!fields(a,['action','text','tags','sources',...(update?['id','expectedVersion']:[])]))return invalid('response-shape');
   if(!note(a.text)||!isEvidenceText('assistant',a.text))return invalid('note-text');
   if(!tags(a.tags))return invalid('note-tags');
-  if(!Array.isArray(a.sources)||a.sources.length<1||a.sources.length>4)return invalid('sources-count');
+  // Extra citations are trimmed, not rejected: the first ones still face every check.
+  if(!Array.isArray(a.sources)||a.sources.length<LIMITS.sourcesMin)return invalid('sources-count');
   if(update&&!shown.some(n=>n.id===a.id&&n.version===a.expectedVersion))return invalid('update-target-mismatch');
   const ids=new Set(),sources=[];
-  for(const ref of a.sources){
+  for(const ref of a.sources.slice(0,LIMITS.sourcesMax)){
     if(!fields(ref,['id','quote']) || !opened.has(ref.id))return invalid('source-not-read');
     if(ids.has(ref.id))return invalid('source-repeated');
     if(!isSafe(ref.quote))return invalid('quote-unsafe');
-    if(ref.quote.trim().length<4||ref.quote.length>240)return invalid('quote-length');
+    if(ref.quote.trim().length<LIMITS.quoteMin||ref.quote.length>LIMITS.quoteMax)return invalid('quote-length');
     if(!opened.get(ref.id).text.includes(ref.quote))return invalid('quote-not-found');
     ids.add(ref.id);sources.push({id:alias.get(ref.id)??ref.id,quote:ref.quote});
   }
@@ -59,7 +67,7 @@ async function selection(evidence,triggerSeq,alias){
 
 export function createNativeWorker(ctx,registry){
   return async function nativeWorker({text,evidence,known=[],options={}}){
-    const {parent,triggerSeq,provider,model,isCurrent}=options,opened=new Map(),alias=new Map(),childId=randomUUID();
+    const {parent,triggerSeq,provider,model,isCurrent}=options,alias=new Map();
     const started=Date.now(),deadline=started+WORKER_TIMEOUT_MS,stats={steps:0,calls:0};
     const timeout=AbortSignal.timeout(WORKER_TIMEOUT_MS),signal=options.signal?AbortSignal.any([options.signal,timeout]):timeout;
     // A timeout is only ours when our own timer fired, not when the caller cancelled.
@@ -70,8 +78,10 @@ export function createNativeWorker(ctx,registry){
     if(!Array.isArray(known))return skip('invalid');
     const shown=known.slice(0,64).filter(memory).map(({id,version,text,tags})=>({id,version,text,tags}));
     let activation,unbind,closing;
-    const dispose=()=>{if(activation && !closing)closing=Promise.resolve().then(()=>activation.dispose());return closing;};
+    const dispose=()=>{const a=activation;if(a && !closing)closing=Promise.resolve().then(()=>a.dispose());return closing;};
     const abort=()=>{dispose()?.catch(()=>{});};
+    // Retire one round's child before the next starts; citations never cross rounds.
+    const retire=async()=>{try{unbind?.();}catch{/* observational */}unbind=null;const d=dispose();closing=null;activation=null;if(d)await d.catch(()=>{});};
     try{
       const subagents=ctx.get?.('subagents')??ctx.subagents;
       if(!subagents?.startActivation)return skip('unavailable');
@@ -79,17 +89,28 @@ export function createNativeWorker(ctx,registry){
       let anchor=triggerSeq;
       if(!linked){const selected=await selection(evidence,triggerSeq,alias);if(!selected)return skip('no-evidence');anchor=selected.seq;evidence=selected.evidence;}
       if(!live())return skip('unavailable');
-      unbind=registry.bind(childId,{parent,signal,triggerSeq,isCurrent:live,evidence,opened,deadline,stats});
       signal.addEventListener('abort',abort,{once:true});
-      const task={request:text,triggerSeq,known:shown,...(linked?{sessionPath:evidence.path}:{selectedSeq:anchor})};
-      activation=await subagents.startActivation({parent,childId,provider:'spawn',delivery:'caller',agentPreset:MEMORY_PRESET_ID,label:'整理会话记忆',signal,agentOptions:{provider,model},maxDepth:(parent.session?.header?.delegationDepth??0)+1,outputSchema:structuredClone(schema),prompt:[{type:'text',text:JSON.stringify(task)}]});
-      // Cancellation can arrive during publication, before we have its handle.
-      if(!live()||activation.childId!==childId){activation.result.catch(()=>{});return skip('unavailable');}
-      const result=await activation.result;
-      if(!live())return skip(failure('unavailable'));
-      if(result.stopReason!=='completed')return skip(({aborted:'unavailable','max-tokens':'truncated',error:'transport'})[result.stopReason]??'worker-error');
-      const invalid=check=>{const value=result.structured?.action;try{Promise.resolve(options.onInvalid?.({round:0,action:['save','update','clarify','skip'].includes(value)?value:'unknown',check})).catch(()=>{});}catch{}return skip('invalid');};
-      return validate(result.structured,opened,known,shown,alias,invalid);
+      const task={request:text,triggerSeq,known:shown,...(linked?{sessionPath:evidence.path}:{selectedSeq:anchor}),limits};
+      let rejected;
+      for(let round=0;;round++){
+        if(round&&!live())return skip(failure('unavailable'));
+        // Each round opens its own rows: the gate only trusts what this child read.
+        const opened=new Map(),childId=randomUUID();
+        unbind=registry.bind(childId,{parent,signal,triggerSeq,isCurrent:live,evidence,opened,deadline,stats});
+        activation=await subagents.startActivation({parent,childId,provider:'spawn',delivery:'caller',agentPreset:MEMORY_PRESET_ID,label:'整理会话记忆',signal,agentOptions:{provider,model},maxDepth:(parent.session?.header?.delegationDepth??0)+1,outputSchema:structuredClone(schema),prompt:[{type:'text',text:JSON.stringify(rejected?{...task,rejected}:task)}]});
+        // Cancellation can arrive during publication, before we have its handle.
+        if(!live()||activation.childId!==childId){activation.result.catch(()=>{});return skip('unavailable');}
+        const result=await activation.result;
+        if(!live())return skip(failure('unavailable'));
+        if(result.stopReason!=='completed')return skip(({aborted:'unavailable','max-tokens':'truncated',error:'transport'})[result.stopReason]??'worker-error');
+        let check;
+        const invalid=name=>{check=name;const value=result.structured?.action;try{Promise.resolve(options.onInvalid?.({round,action:['save','update','clarify','skip'].includes(value)?value:'unknown',check})).catch(()=>{});}catch{}return skip('invalid');};
+        const outcome=validate(result.structured,opened,known,shown,alias,invalid);
+        // The model never sees the gate's verdict unless it is handed back once.
+        if(outcome.reason!=='invalid'||round>=1||!live()||deadline-Date.now()<RETRY_MS)return outcome;
+        rejected={check,action:result.structured?.action??'unknown',advice:'Your proposal was rejected for this check. Correct only that point and submit again; cite only rows you open in this round.'};
+        await retire();
+      }
     }catch{return skip(failure('worker-error'));}
     finally{signal.removeEventListener('abort',abort);try{options.onStats?.({elapsedMs:Date.now()-started,steps:stats.steps,calls:stats.calls});}catch{/* observational */}try{unbind?.();}finally{try{await dispose();}catch{return skip('worker-error');}}}
   };
