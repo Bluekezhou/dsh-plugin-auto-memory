@@ -79,8 +79,14 @@ test('the task states the gate\'s limits and a rejected note gets one correction
   assert.equal(r.action,'save','the shortened resubmission commits');
   assert.equal(n,2);assert.deepEqual(h.events,['bind','start','unbind','dispose','bind','start','unbind','dispose']);assert.equal(h.caps.size,0);
   assert.match(prompts[0].limits,/4-480 characters/u);assert.equal('rejected' in prompts[0],false);
-  assert.deepEqual(prompts[1].rejected,{check:'note-text',action:'save',advice:prompts[1].rejected.advice});assert.match(prompts[1].rejected.advice,/rows you open in this round/u);
+  const {advice,...rejected}=prompts[1].rejected;
+  assert.deepEqual(rejected,{check:'note-text',action:'save',text:long.text,tags:save.tags,sources:save.sources},'the rejected proposal travels back so only the format is fixed');
+  assert.match(advice,/Re-open the cited rows with read_around/u);assert.match(advice,/without searching again/u);
   assert.deepEqual(invalid,[{round:0,action:'save',check:'note-text'}]);
+  // Nothing unsafe or oversized is echoed into the next round's prompt.
+  const huge={...save,text:'命名规则使用纯中文。'.repeat(400)};const seen=[];
+  const h2=harness(async(task,b)=>{seen.push(task.rejected);await open(b);return done(seen.length>1?save:huge);});
+  assert.equal((await h2.run()).action,'save');assert.equal('text' in seen[1],false);assert.deepEqual(seen[1].sources,save.sources);
 });
 test('a second rejection is final: reported as round 1, no third activation',async()=>{
   const invalid=[];let n=0;

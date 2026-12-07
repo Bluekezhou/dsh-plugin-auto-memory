@@ -113,7 +113,13 @@ export function createNativeWorker(ctx,registry){
         const outcome=validate(result.structured,opened,known,shown,alias,invalid);
         // The model never sees the gate's verdict unless it is handed back once.
         if(outcome.reason!=='invalid'||round>=1||!live()||deadline-Date.now()<RETRY_MS)return outcome;
-        rejected={check,action:result.structured?.action??'unknown',advice:'Your proposal was rejected for this check. Correct only that point and submit again; cite only rows you open in this round.'};
+        // Hand back what the model wrote so a format fix needs a few re-reads, not a new investigation.
+        const p=result.structured??{};
+        rejected={check,action:p.action??'unknown',
+          ...(typeof p.text==='string'&&isSafe(p.text)&&p.text.length<=2000?{text:p.text}:{}),
+          ...(Array.isArray(p.tags)&&p.tags.length<=6&&p.tags.every(t=>typeof t==='string'&&isSafe(t)&&t.length<=64)?{tags:[...p.tags]}:{}),
+          ...(Array.isArray(p.sources)?{sources:p.sources.slice(0,LIMITS.sourcesMax).filter(r=>r&&typeof r.id==='string'&&typeof r.quote==='string'&&isSafe(r.quote)).map(({id,quote})=>({id,quote:quote.slice(0,LIMITS.quoteMax)}))}:{}),
+          advice:'Fix only this point and submit again. Re-open the cited rows with read_around (citations must come from this round), then resubmit the corrected proposal without searching again.'};
         await retire();
       }
     }catch{return skip(failure('worker-error'));}

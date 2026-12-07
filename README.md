@@ -135,7 +135,7 @@ journalctl --user --since today -o cat --no-pager -g '^\[memory-intent\].*"reade
 
 记忆整理子代理使用当前会话模型，单次最多运行 300 秒，最多 16 次检索（`read_around` 与 `search_session` 合计；参数非法的调用不计数）。检索次数用完或剩余不足 30 秒时，工具会要求模型立即用已读内容提交结论。`search_session` 的 `beforeSeq` 超过触发消息时按触发消息处理。整理期限之外，外层任务再预留 30 秒用于读取会话日志。
 
-任务 JSON 带 `limits`，写明宿主校验用的同一组数字：正文是一条 4–480 字的约定（不是清单），标签 1–6 个、每个不超过 32 字，来源 1–4 条、每条是本轮打开过的原文里 4–240 字的逐字引用，不得带 `scope`/`scopeSource`。校验按模型的习惯放宽而不放松完整性：扁平 schema 里与本动作无关的 `reason`/`question`/`id`/`expectedVersion` 为 null 时忽略（`update` 仍须给出有效目标）；来源超过 4 条只保留前 4 条；每条引用都逐字核对，但同一行只记一次引用（同行的第二条取第一条），与存储层按行去重一致。提案未通过校验时不会直接失败：剩余时间不少于 60 秒就把被拒的检查点作为 `rejected` 回传给模型重跑一轮（仅一轮，新的一轮必须重新打开引用的行），`extraction.round` 记录 0 或 1；两轮都未通过才回执 `invalid`。
+任务 JSON 带 `limits`，写明宿主校验用的同一组数字：正文是一条 4–480 字的约定（不是清单），标签 1–6 个、每个不超过 32 字，来源 1–4 条、每条是本轮打开过的原文里 4–240 字的逐字引用，不得带 `scope`/`scopeSource`。校验按模型的习惯放宽而不放松完整性：扁平 schema 里与本动作无关的 `reason`/`question`/`id`/`expectedVersion` 为 null 时忽略（`update` 仍须给出有效目标）；来源超过 4 条只保留前 4 条；每条引用都逐字核对，但同一行只记一次引用（同行的第二条取第一条），与存储层按行去重一致。提案未通过校验时不会直接失败：剩余时间不少于 60 秒就把被拒的检查点连同提案本身（正文、标签、引用的行号与引文；不回传不安全或超长的正文）作为 `rejected` 回传，**重新启动一轮记忆整理子代理**，让它只纠正格式、重新打开被引用的几行后再提交，不必重新调查（仅一轮，引用必须来自新一轮打开的行），`extraction.round` 记录 0 或 1；两轮都未通过才回执 `invalid`。
 
 维护失败事件带有 `code`，取值与回执括号中的代码一致（如 `timeout`、`transport`、`invalid`）；`elapsedMs`、`steps`、`calls` 分别是子代理耗时、模型步数和已计数的检索次数。成功的保存事件也记录这三项。例如 `{"outcome":"failed","reason":"model-unavailable","code":"timeout","elapsedMs":300004,"steps":9,"calls":16}` 表示检索用满后仍未在期限内提交。可用 `journalctl --user -u dsh.service --since today -o cat -g '"stage":"maintain"'` 查看；汇总报告的 `byMaintainCode` 按代码计数，`latency.maintain` 给出耗时分位。旧事件没有这些字段。
 
