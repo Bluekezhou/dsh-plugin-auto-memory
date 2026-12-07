@@ -13,14 +13,15 @@ JEV 先判断一条用户消息是否涉及记忆、需要什么动作，以及�
 
 ## 在输入框里用 `@memory`
 
-在网页输入框开头敲 `@mem`，按 Tab 选中高亮的 `@memory` 候选；也可以直接输入完整的 `@memory`，空格后面写自然语言。它表示“交给记忆模块处理”，并不等于“保存”。只发送 `@memory` 可查看用法；在普通正文、引用或代码里提到它并不是显式调用。不带前缀的自然语言触发仍然可用。
+在网页输入框开头敲 `@mem`，按 Tab 选中高亮的 `@memory` 候选；也可以直接输入完整的 `@memory`，空格后面写自然语言。它表示“交给记忆模块写入”，具体是保存、更正还是撤回由 JEV 判定。只发送 `@memory` 可查看用法；在普通正文、引用或代码里提到它并不是显式调用。不带前缀的自然语言触发仍然可用。
 
 显式请求仍进入当前聊天上下文，不会被输入框拦截。插件会在主 Agent 收到本轮请求时标明 `@memory` 由插件处理，不必另行执行或追问；同批普通任务照常处理。
+
+`@memory` 只用于保存、更正和撤回，不提供查询：`@memory 项目里有哪些记忆？` 只会收到「未执行操作」的用法提示，不读取、不回复记忆。想知道已经保存了什么，直接用普通提问，主 Agent 会参考自动召回的记忆作答。
 
 | 示例 | 操作 |
 | --- | --- |
 | `@memory 记住刚才定下的项目发布规则` | 从当前会话找依据并整理记忆 |
-| `@memory 项目里已经保存了哪些发布规则？` | 查询已有记忆，不写入 |
 | `@memory 把项目发布规则从只跑单测改为跑全套测试` | 更正已有约定 |
 | `@memory 撤回这个项目的临时验收代号` | 找到候选并显示原文，确认后才撤回 |
 
@@ -75,7 +76,7 @@ JEV 判断的不是「用户有没有说记住」，而是**这条消息是否�
 | 以后这个项目就叫白桦，帮我留个记录。 | 维护：取证后保存项目记忆。 |
 | 以后验收代号不用白桦了，改成青杉。 | 修订唯一匹配的旧条目；不确定目标时问清，不当成撤回。 |
 | 之前那个项目代号不用记了。 | 撤回：展示范围与原文，等待本人确认。 |
-| 之前定过哪些发版规则？ | 查询：未指明范围时直接查会话、项目、系统三个范围，不弹范围选择。 |
+| 之前定过哪些发版规则？ | 查询：不写入、不弹卡、不追问范围；由主 Agent 结合自动召回作答。 |
 | 这条就别留档了。 | `guard_no_store`：本轮不写入，清空取证缓存。 |
 | 这次演示先别提白桦。 | 本次要求，不改长期规则。 |
 
@@ -112,7 +113,7 @@ journalctl --user -u dsh.service --since '24 hours ago' -o cat --no-pager | node
 
 ### 排查 `@memory` 未执行
 
-显式 `@memory` 请求的 `route/classified` 记录带 `"addressed":true` 和 `operationScores`（`save` 保存、`withdraw` 撤回、`read_only` 只读查询），操作由这三项决定，通用的 `scores.none` 不参与。三项都低于 0.60 时 `reason` 为 `insufficient_signal`。保存领先第二名不足 0.15、第二名又低于 0.60 时为 `close_scores`。保存与撤回或查询接近时改走后两者，`reason` 为 `safer_operation`：撤回执行前要确认，查询只读。每条带分数的记录还有 `assentScores`（`dependent_assent`、`memory_offer`）；因单纯附和被拒时 `reason` 为 `dependent_assent`。`intent-report.js` 的 `addressed` 字段按动作、原因和操作分数分布汇总显式请求，`assentHistogram` 汇总附和分数。
+显式 `@memory` 请求的 `route/classified` 记录带 `"addressed":true` 和 `operationScores`（`save` 保存、`withdraw` 撤回、`read_only` 只读查询），操作由这三项决定，通用的 `scores.none` 不参与。三项都低于 0.60 时 `reason` 为 `insufficient_signal`。保存领先第二名不足 0.15、第二名又低于 0.60 时为 `close_scores`。保存与撤回或查询接近时改走后两者，`reason` 为 `safer_operation`：撤回执行前要确认；查询不读取记忆，只回「未执行操作」的用法提示，并且不再进入 `lookup` 阶段。每条带分数的记录还有 `assentScores`（`dependent_assent`、`memory_offer`）；因单纯附和被拒时 `reason` 为 `dependent_assent`。`intent-report.js` 的 `addressed` 字段按动作、原因和操作分数分布汇总显式请求，`assentHistogram` 汇总附和分数。
 
 ```sh
 journalctl --user --since today -o cat -g '"addressed":true' --no-pager

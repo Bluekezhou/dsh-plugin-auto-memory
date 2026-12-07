@@ -15,16 +15,15 @@ const storageCode = value => ['profile_unavailable', 'storage_permission', 'unsa
 const option = (label,value=label) => ({label,value});
 const clip = (text,max=160) => { const chars=Array.from(text.replace(feishu,'').trim()); return chars.length>max ? chars.slice(0,max).join('')+'…' : chars.join(''); };
 // Always say WHAT the scope applies to: the user's own sentence for a save,
-// the literal topic (or that sentence) for a lookup or withdrawal.
+// the literal topic (or that sentence) for a withdrawal. Lookup never asks.
 function scopeQuestion({intent,original,topic}) {
   const said = typeof original?.text === 'string' && original.text.trim() ? clip(original.text) : '';
   if (intent === 'maintain') return said ? `要把下面这句话保存为记忆，请选择范围：\n「${said}」` : '这次保存记忆要用哪个范围？';
-  const verb = intent === 'forget' ? '撤回' : '查询';
-  if (topic) return `要${verb}关于「${topic}」的记忆，请选择范围：`;
-  return said ? `要${verb}与下面这句话相关的记忆，请选择范围：\n「${said}」` : `这次${verb}记忆要用哪个范围？`;
+  if (topic) return `要撤回关于「${topic}」的记忆，请选择范围：`;
+  return said ? `要撤回与下面这句话相关的记忆，请选择范围：\n「${said}」` : '这次撤回记忆要用哪个范围？';
 }
 const scopeOptions = [option('会话（仅本次对话）','会话'),option('项目（当前目录）','项目'),option('系统（所有项目）','系统')];
-const verbs = {lookup:'查看已有记忆',maintain:'保存或更新约定',forget:'撤回已有记忆'};
+const verbs = {maintain:'保存或更新约定',forget:'撤回已有记忆'};
 function taskForm(fields) {
   const cancel = option('取消');
   switch (fields.phase) {
@@ -45,10 +44,10 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
   channelOf = (_session, event) => feishu.test(event.data.content[0]?.text) ? null : 'web',
   ttlMs = 5 * 60_000, cooldownMs = 30 * 60_000, now = Date.now }) {
   const states = new WeakMap(), tasks = new WeakMap(), declined = new WeakMap();
-  // After the user turns down an uncertain save/lookup prompt, do not ask the
-  // same kind of uncertain question again in this session for a while.
+  // After the user turns down an uncertain save prompt, do not ask the same
+  // kind of uncertain question again in this session for a while.
   const cooling = (session,intent) => (declined.get(session)?.[intent] ?? 0) > now();
-  const decline = (session,intents) => { const d={...declined.get(session)}; for (const i of intents) if (i === 'maintain' || i === 'lookup') d[i]=now()+cooldownMs; declined.set(session,d); };
+  const decline = (session,intents) => { const d={...declined.get(session)}; for (const i of intents) if (i === 'maintain') d[i]=now()+cooldownMs; declined.set(session,d); };
   async function handle(session, event, input, onIntent) {
     const m = event?.data;
     if (!session || session.header?.origin !== undefined || (session.header?.delegationDepth ?? 0) !== 0 ||
@@ -71,7 +70,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
     const addressHint = text => channel==='web'
       ? deliver(session,m.id,`${text} 无需暂停当前任务。`,{addressHint:true})
       : deliver(session,m.id,text);
-    if(addressedBody===''){await addressHint('用法：@memory 后写明要保存、更正、查询或撤回的内容。例如：@memory 查询本项目的发布规则。未执行操作。');return true;}
+    if(addressedBody===''){await addressHint('用法：@memory 后写明要保存、更正或撤回的内容。例如：@memory 保存本项目的发布规则。未执行操作。');return true;}
     const prevState = addressedBody===null && prev?.channel === channel && prev.until > now() ? prev : null;
     const admit = () => states.get(session) === turn;
     if (!mayNeedMemoryIntent(body)) return true;
@@ -186,9 +185,11 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
           if (result?.action === 'maintain') observe('maintain','skipped',{action:'maintain',reason:'stale',path:'semantic'});
           return true;
         }
-        if(addressedBody!==null && (!result || ['none','ambiguous','unavailable'].includes(result.action))){
+        // @memory only writes. An addressed question is an unsupported request, not a
+        // lookup: questions are answered by the main agent from auto-recall.
+        if(addressedBody!==null && (!result || ['none','ambiguous','unavailable','lookup'].includes(result.action))){
           if(result?.action==='unavailable'||!result)await tell('记忆意图判定不可用，未执行操作。');
-          else await addressHint('未执行操作。请在 @memory 后说明是保存、更正、查询还是撤回，以及具体内容。');
+          else await addressHint('未执行操作。请在 @memory 后说明是保存、更正还是撤回，以及具体内容。');
           return true;
         }
         if (!result) return true;
@@ -221,7 +222,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
           }
           return true;
         }
-        if (result.action === 'scope-clarify' && ['maintain','forget','lookup'].includes(result.intent)) {
+        if (result.action === 'scope-clarify' && ['maintain','forget'].includes(result.intent)) {
           const fields={phase:'scope',intent:result.intent,original,topic};
           await prompt(`${scopeQuestion(fields)}\n请回复“会话”、“项目”或“系统”（编号 1、2、3），也可以回复“取消”。`,fields);
           return true;

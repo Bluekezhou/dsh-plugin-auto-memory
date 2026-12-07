@@ -47,6 +47,9 @@ export function createIntentRouter({optionsFor,signal,analysis,classifier=classi
            return {action:'confirm-maintenance',...(resolvedTier(s)??{}),...(subject?{topic:subject}:{})};
          if(!scores || metrics.reason!=='close_scores') return {action:'none'};
         const [first,second,third]=['maintain','forget','lookup'].sort((a,b)=>scores[b]-scores[a]);
+        // A question is answered by the main agent and auto-recall, never by a prompt:
+        // when lookup ranks among the top two there is no write/withdraw pair to clarify.
+        if([first,second].includes('lookup')) return {action:'none'};
         if(!(scores[second]>=.70 && scores[second]-Math.max(scores.none,scores[third])>=.10)) return {action:'none'};
         return {action:'clarify-action',choices:[first,second],...resolvedTier(s),...(subject?{topic:subject}:{})};
       }

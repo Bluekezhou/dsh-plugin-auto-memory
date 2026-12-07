@@ -22,7 +22,11 @@ test('one session routes natural requests, records anonymous decisions and requi
  await say(sample);assert.equal(reader.listProject(session).total,1,notices.join(';'));
  const before=sent.length;await say('不要记住我的家乡。');assert.equal(reader.listProject(session).total,1);assert.equal(sent.length,before+1,'JEV, not a local rule, judges the opt-out');
  const m={id:'no-store',role:'user',source:{kind:'user'},content:[{type:'text',text:'不要记住我的家乡。'}]};const initial={kind:'enter',messages:[m]};assert.equal(await events['agent/pre-step']({step:1,agent,messages:[m]},async()=>initial),initial);
- await say('现在这个项目用的是哪个验收代号？');assert.match(notices.at(-1),/白桦/);
+   // A question never gets a card; the main agent answers from the auto-recall injection instead.
+  const cardsBefore=notices.length;await say('现在这个项目用的是哪个验收代号？');assert.equal(notices.length,cardsBefore);
+  const asked={id:'asked',role:'user',source:{kind:'user'},content:[{type:'text',text:'现在这个项目用的是哪个验收代号？'}]};
+  const recalled=await events['agent/pre-step']({step:1,agent,messages:[asked]},async()=>({kind:'enter',messages:[asked]}));
+  assert.equal(recalled.messages[0].source.form,'recall');assert.match(recalled.messages[0].content[0].text,/白桦/u);
  await say('这次演示先别提白桦。');assert.equal(reader.listProject(session).total,1);
  await say('之前那个项目代号不用记了。');assert.match(notices.at(-1),/是否撤回.*\n.*白桦/u);assert.equal(reader.listProject(session).total,1);
  await say('对');assert.equal(reader.listProject(session).total,0);assert.equal(sent.filter(text=>[sample,'现在这个项目用的是哪个验收代号？','之前那个项目代号不用记了。'].includes(text)).length,3);assert.deepEqual(passive,[]);
@@ -132,18 +136,20 @@ for(const [name,replies,outcome] of [
   assert.ok(!h.journal.some(e=>['saved','updated','success'].includes(e.outcome)));
 });
 
-test('a literal lookup miss stays silent unless the user addressed @memory',async t=>{
+test('lookups never reply: an ordinary question is deferred to the main agent, an @memory question only gets the usage hint',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'intent-lookup-'));t.after(()=>{assert.equal(dirname(dir),tmpdir());rmSync(dir,{recursive:true,force:true})});
   const session={id:'s-lookup',header:{cwd:dir},isOwnSeq:()=>true};
   const services={profileContext:{dir},agents:new Map([[session.id,{session,model:{current:()=>({provider:'p',model:'m'})}}]])};
-  const events={},notices=[],journal=[];let seq=0;
+  const events={},notices=[],journal=[],addressed=[];let seq=0;
   registerMemory({get:k=>services[k],on:(k,f)=>events[k]=f},async()=>[],async rows=>rows,()=>({}),{
     analysisSink:line=>journal.push(JSON.parse(line.slice(PREFIX.length))),deliver:async(s,id,text)=>notices.push(text),
-    classifyIntent:async(text,{onAnalysis})=>{onAnalysis({scores:{maintain:.01,forget:.01,lookup:.97,none:.01},scopeScores:{session:.01,project:.01,system:.01,unspecified:.97},reason:'accepted'});return decision('lookup');}});
+    classifyIntent:async(text,{onAnalysis,addressed:flag})=>{addressed.push(!!flag);onAnalysis({scores:{maintain:.01,forget:.01,lookup:.97,none:.01},scopeScores:{session:.01,project:.01,system:.01,unspecified:.97},reason:'accepted'});return decision('lookup');}});
   const say=text=>events['session/event'](session,{type:'user/message',surfaceOp:'append',seq:++seq,data:{role:'user',id:'q-'+seq,source:{kind:'user'},content:[{type:'text',text}]}});
   await say('之前我们定过什么发版规矩来着？');
-  assert.deepEqual(notices,[],'implicit lookup miss defers to the main agent');
+  assert.deepEqual(notices,[],'an implicit lookup never replies');
   await say('@memory 查询发版规矩');
-  assert.deepEqual(notices,['没有找到匹配的记忆。']);
-  assert.deepEqual(journal.filter(e=>e.stage==='lookup').map(e=>e.outcome),['no-match','no-match']);
+  assert.equal(notices.length,1);assert.match(notices[0],/未执行操作.*保存、更正还是撤回/u);assert.doesNotMatch(notices[0],/查询|记忆查询结果|没有找到/u);
+  assert.deepEqual(addressed,[false,true]);
+  assert.deepEqual(journal.filter(e=>e.stage==='lookup').map(e=>e.outcome),['no-match'],'an addressed question never reaches the lookup stage');
+  assert.deepEqual(journal.filter(e=>e.stage==='route'&&e.outcome==='classified').map(e=>e.action),['lookup','lookup']);
 });

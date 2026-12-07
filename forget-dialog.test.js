@@ -24,11 +24,13 @@ function fixture(options={}) {
 test('explicit @memory routes the body but preserves the native evidence and all withdrawal confirmations',async()=>{
   const h=fixture({classify:({text,addressed})=>addressed ? text.startsWith('更正')||text.startsWith('保存')?intent('maintain'):text.startsWith('查询')?intent('lookup'):text.startsWith('撤回')?intent('forget'):none : none});
   for(const text of ['@memory','@memory  \n'])await h.send(text);
-  assert.equal(h.calls.length,0);assert.ok(h.notices.every(n=>n.startsWith('用法')));
+  assert.equal(h.calls.length,0);assert.ok(h.notices.every(n=>n.startsWith('用法')));assert.doesNotMatch(h.notices.join('\n'),/查询/u);
   for(const text of ['示例 @memory 保存','> @memory 查询','`@memory 查询`','    @memory 保存','@memory.txt','@memoryful','@mem','@memory/abc'])await h.send(text);
   assert.ok(h.calls.every(c=>!c.addressed));assert.equal(h.intents.length,0);
-  for(const msg of ['保存这个项目的验收代号','更正这个项目的验收代号','查询这个项目的验收代号']){const text='@memory '+msg;await h.send(text);assert.equal(h.calls.at(-1).text,msg);assert.equal(h.calls.at(-1).addressed,true);assert.equal(h.intents.at(-1)[1].text,text);assert.equal(h.intents.at(-1)[1].event.data.content[0].text,text);}
-  await h.send('@memory 项目');assert.match(h.notices.at(-1),/请.*说明/);assert.equal(h.intents.length,3);
+  for(const msg of ['保存这个项目的验收代号','更正这个项目的验收代号']){const text='@memory '+msg;await h.send(text);assert.equal(h.calls.at(-1).text,msg);assert.equal(h.calls.at(-1).addressed,true);assert.equal(h.intents.at(-1)[1].text,text);assert.equal(h.intents.at(-1)[1].event.data.content[0].text,text);}
+  // @memory only writes: an addressed question is refused with the usage hint, never answered from memory.
+  await h.send('@memory 查询这个项目的验收代号');assert.equal(h.calls.at(-1).addressed,true);assert.match(h.notices.at(-1),/未执行操作.*保存、更正还是撤回/u);assert.doesNotMatch(h.notices.at(-1),/查询|记忆查询结果|没有找到/u);assert.equal(h.intents.length,2);
+  await h.send('@memory 项目');assert.match(h.notices.at(-1),/请.*说明/);assert.equal(h.intents.length,2);
   await h.send('@memory 撤回验收代号');assert.equal(h.retired.length,0);assert.match(h.notices.at(-1),/是否撤回/);await h.send('对');assert.equal(h.retired.length,1);
 });
 
@@ -158,7 +160,7 @@ test('分类、查询的异步结果不得在较新输入、终止或失去资�
 
 test('范围澄清在原回合通知，同源答复恢复原始证据，以选择回合回执且可复核版本',async()=>{
   const channel=Symbol();const text='【来自飞书】\n\n今后使用验收代号';
-  for(const action of ['maintain','lookup','forget']){
+  for(const action of ['maintain','forget']){
     const h=fixture({channelOf:()=>channel,classify:()=>({action:'scope-clarify',intent:action,topic:'验收代号',scopeSource:'uncertain'})});
     h.rows.splice(0,1,row('session','青芒'));await h.send(text);assert.match(h.notices[0],/会话.*项目.*系统/u);assert.deepEqual([h.intents,h.queries,h.retired],[[],[],[]]);
     assert.ok(h.handle.expects(h.s,'本次会话'));await h.send('【来自飞书】\n\n本次会话');
@@ -223,16 +225,23 @@ function withTasks(options={}) {
   return {...fixture({taskUI:(session,mid,form,answer)=>{cards.push({session,mid,form,answer})},...options}),cards};
 }
 
-test('只澄清不确定的动作，沿用原请求中已判定的范围',async()=>{
+test('只澄清不确定的动作，沿用原请求中已判定的范围；查询不参与澄清',async()=>{
   const {createIntentRouter}=await import('./intent-route.js');
+  const scopeScores={session:.1,project:.1,system:.1,unspecified:.1};
   for(const scope of ['session','project','system']) {
     const classify=createIntentRouter({optionsFor:async()=>({}),classifier:async(_,o)=>{
-      o.onAnalysis({reason:'close_scores',scores:{maintain:.84,lookup:.8,forget:.1,none:.1},scopeScores:{session:.1,project:.1,system:.1,unspecified:.1,[scope]:.96}});
+      o.onAnalysis({reason:'close_scores',scores:{maintain:.84,forget:.8,lookup:.1,none:.1},scopeScores:{...scopeScores,[scope]:.96}});
       return {action:'ambiguous'};
     }});
-    const h=withTasks({classify});await h.send('项目代号');assert.equal(h.intents.length,0);
-    assert.ok(await h.cards[0].answer('lookup'));assert.equal(h.cards.length,1);
-    assert.deepEqual(h.intents[0][0],{action:'lookup',scope,scopeSource:'explicit',topic:'代号'});
+    const h=withTasks({classify});h.rows.splice(0,1,row(scope,'蓝鲸'));await h.send('项目代号');assert.equal(h.intents.length,0);
+    const [card]=h.cards;assert.deepEqual(card.form.options.map(o=>o.value),['maintain','forget','取消']);
+    assert.ok(await card.answer('forget'));assert.equal(h.intents.length,0);
+    assert.deepEqual(h.queries,[{scope,scopeSource:'explicit',topic:'代号'}]);assert.match(h.cards.at(-1).form.text,/是否撤回[\s\S]*蓝鲸/u);
+  }
+  // A question is answered by the main agent and auto-recall: lookup among the top two never becomes a prompt.
+  for(const scores of [{maintain:.84,lookup:.8,forget:.1,none:.1},{lookup:.84,maintain:.8,forget:.1,none:.1}]){
+    const classify=createIntentRouter({optionsFor:async()=>({}),classifier:async(_,o)=>{o.onAnalysis({reason:'close_scores',scores,scopeScores});return {action:'ambiguous'};}});
+    const h=withTasks({classify});await h.send('项目代号');assert.deepEqual([h.cards,h.intents,h.notices],[[],[],[]]);
   }
 });
 
@@ -253,8 +262,8 @@ test('独立待办：主题、候选、确认只能通过卡片继续；普通�
   assert.deepEqual(h.calls.map(c=>c.text),['移除相关记忆','主题：验收代号','1','对']);
 });
 
-test('独立任务：范围或全局确认后，保存、查询以原消息为证据并回执，不依赖最新消息',async()=>{
-  for(const action of ['maintain','lookup','confirm-global-maintenance']) {
+test('独立任务：范围或全局确认后，保存以原消息为证据并回执，不依赖最新消息',async()=>{
+  for(const action of ['maintain','confirm-global-maintenance']) {
     const input='记忆项目代号',h=withTasks({classify:({text})=>text!==input?none:action.startsWith('confirm')?{action}:{action:'scope-clarify',intent:action,topic:'项目代号'}});
     const event=h.event(input);await h.handle(h.s,event,input,(...args)=>h.intents.push(args));
     const [card]=h.cards;await h.send('系统');await h.send('对');assert.deepEqual(h.intents,[]);
@@ -285,11 +294,11 @@ test('独立任务：发布失败或尚未完成，按钮无权操作；不会�
   assert.equal(await answer('对'),false);assert.equal(h.handle.expects(h.s,'对'),false);await h.send('对');assert.deepEqual([h.retired,h.notices],[[],[]]);
 });
 
-test('范围卡写明要保存的原话或要撤回、查询的主题，按钮说明各范围',async()=>{
+test('范围卡写明要保存的原话或要撤回的主题，按钮说明各范围；查询永远不问范围',async()=>{
   const long='以后'+'很长的约定'.repeat(40);
   const cases=[[{action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'},'以后发布前都要跑测试',/^要把下面这句话保存为记忆，请选择范围：\n「以后发布前都要跑测试」$/u],
     [{action:'scope-clarify',intent:'forget',scopeSource:'uncertain',topic:'验收代号'},'忘掉验收代号',/^要撤回关于「验收代号」的记忆，请选择范围：$/u],
-    [{action:'scope-clarify',intent:'lookup',scopeSource:'uncertain'},'之前定过什么',/^要查询与下面这句话相关的记忆，请选择范围：\n「之前定过什么」$/u],
+    [{action:'scope-clarify',intent:'forget',scopeSource:'uncertain'},'把那条约定撤回',/^要撤回与下面这句话相关的记忆，请选择范围：\n「把那条约定撤回」$/u],
     [{action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'},long,/…」$/u]];
   for(const [result,text,pattern] of cases){
     const h=withTasks({classify:()=>result});await h.send(text);const [card]=h.cards;
@@ -299,9 +308,10 @@ test('范围卡写明要保存的原话或要撤回、查询的主题，按钮�
   }
   const h=withTasks({classify:()=>cases[0][0]});await h.send('以后发布前都要跑测试');
   assert.ok(await h.cards[0].answer('项目'));assert.deepEqual(h.intents[0][0],{action:'maintain',scope:'project',scopeSource:'confirmed'});
+  const silent=withTasks({classify:()=>({action:'scope-clarify',intent:'lookup',scopeSource:'uncertain'})});await silent.send('之前定过什么');assert.deepEqual([silent.cards,silent.notices,silent.intents],[[],[],[]]);
 });
 
-test('拒绝不确定的保存或查询提示后，冷却期内同类不确定提示不再弹出；明确判定和撤回不受影响',async()=>{
+test('拒绝不确定的保存提示后，冷却期内同类不确定提示不再弹出；明确判定和撤回不受影响',async()=>{
   const logs=[];let result={action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'};
   const h=withTasks({classify:()=>result,cooldownMs:5000,onAnalysis:r=>logs.push(r)});
   await h.send('以后发布前都要跑测试');assert.equal(h.cards.length,1);assert.equal(h.cards[0].form.expiresInMs,1000);
@@ -311,7 +321,7 @@ test('拒绝不确定的保存或查询提示后，冷却期内同类不确定�
   }
   assert.equal(h.cards.length,1,'no new uncertain prompt while cooling down');
   assert.equal(logs.filter(l=>l.outcome==='suppressed').length,4);
-  result={action:'scope-clarify',intent:'lookup',scopeSource:'uncertain'};await h.send('之前定过什么');assert.equal(h.cards.length,2,'other intents still ask');
+  result={action:'scope-clarify',intent:'forget',scopeSource:'uncertain',topic:'验收代号'};await h.send('把那条约定撤回');assert.equal(h.cards.length,2,'withdrawal still asks');
   result={action:'maintain',scope:'project',scopeSource:'default'};await h.send('以后统一用 pnpm');assert.equal(h.intents.at(-1)[0].action,'maintain');
   h.expire();h.expire();h.expire();h.expire();h.expire();
   result={action:'scope-clarify',intent:'maintain',scopeSource:'uncertain'};await h.send('以后发布前都要跑测试');assert.equal(h.cards.length,3,'asks again after the cooldown');

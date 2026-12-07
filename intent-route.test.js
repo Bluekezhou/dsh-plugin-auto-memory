@@ -45,4 +45,8 @@ test('an uncertain action is not an accepted write, with or without a strong sco
   metrics={scores:{maintain:.85,forget:.82,lookup:.3,none:.2},reason:'close_scores'};
   assert.deepEqual(await route({text:'项目代号'}),{action:'clarify-action',choices:['maintain','forget'],topic:'代号'});
   metrics.scores.none=.84;assert.deepEqual(await route({text:'记下项目代号'}),{action:'none'});
+  // A question among the top two is answered by the main agent, never offered as a prompt.
+  for(const scores of [{maintain:.85,forget:.3,lookup:.82,none:.2},{maintain:.82,forget:.3,lookup:.85,none:.2}]){
+    metrics={scores,reason:'close_scores'};assert.deepEqual(await route({text:'项目代号'}),{action:'none'});
+  }
 });

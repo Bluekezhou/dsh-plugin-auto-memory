@@ -28,7 +28,7 @@ test('leading @mem offers an additive plain-text completion without claiming fil
   assert.equal(src.trigger,'@'); assert.ok(src.order<0);
   for(const q of ['', 'mem','memory']) {
     const [candidate]=await list(q); assert.equal(candidate.name,'memory');
-    assert.equal(candidate.description,'保存、查询、更正或撤回记忆');
+    assert.equal(candidate.description,'保存、更正或撤回记忆');
     assert.equal(src.onPick({candidate,position:'leading',via:'menu',action:'pick'}).text,'@memory ');
   }
   for(const [query,extra] of [['memo.md'],['mem/file'],['mem',{position:'inline'}],['mem',{quoted:true}],['mem',{drilled:true}],['mem',{signal:AbortSignal.abort()}]]) assert.equal((await list(query,extra)).length,0);
