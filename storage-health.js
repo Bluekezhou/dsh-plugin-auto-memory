@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { accessSync, closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { installForgetTracking } from './forget-store.js';
+import { installDreamTracking } from './dream-store.js';
 
 const descriptions = {
   profile_unavailable: '未取得有效的 profile 存储目录',
@@ -100,7 +101,7 @@ export function createStorage(ctx) {
         if (write) db.exec(`BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS notes (
           id INTEGER PRIMARY KEY, note_key TEXT UNIQUE NOT NULL, message_id TEXT NOT NULL,
           text TEXT NOT NULL, tags TEXT NOT NULL)`);
-        if (write) installForgetTracking(db);
+        if (write) { installForgetTracking(db); installDreamTracking(db); }
         try { value = operation(db); }
         catch (err) {
           // Quota, stale version, or rejected model input: roll back without
@@ -117,5 +118,11 @@ export function createStorage(ctx) {
       throw failure(slot, err);
     }
   }
-  return {store, getHealth, ensureReady};
+  // Partition keys of existing project stores; the system Dream reads them as read-only references.
+  function listKeys() {
+    ensureReady();
+    try { return readdirSync(privateRoot(profile)).map(f => /^([0-9a-f]{64})\.sqlite$/u.exec(f)?.[1]).filter(Boolean); }
+    catch (err) { throw failure('list', err); }
+  }
+  return {store, getHealth, ensureReady, listKeys};
 }

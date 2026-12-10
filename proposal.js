@@ -97,3 +97,5 @@ export function validate(a, { opened, known = [], shown = known, alias = new Map
   if (known.some(n => memory(n) && key(n.text) === key(a.text))) return { ok: true, value: { action: 'skip', reason: 'duplicate' } };
   return { ok: true, value: { action: a.action, text: a.text, tags: [...new Set(a.tags)], sources, sourceIds: sources.map(r => r.id), ...(update ? { id: a.id, expectedVersion: a.expectedVersion } : {}) } };
 }
+// Shared with the Dream gate, which applies the same note rules to merged and rewritten text.
+export { noteIssue, tags as validTags };

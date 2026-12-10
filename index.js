@@ -6,7 +6,7 @@ import { createStorage, StorageError } from './storage-health.js';
 import { isSafe } from './engine.js';
 import { recallJev } from './jev.js';
 
-import { installSettings, getModelOptions } from './settings.js';
+import { installSettings, getModelOptions, readDreamSettings, modifyDreamSettings } from './settings.js';
 import { createSidecar } from './sidecar.js';
 import { installGate } from './native-worker.js';
 import { createSessionReader } from './session-reader.js';
@@ -22,6 +22,9 @@ import {installRestore} from './restore.js';
 import {createIntentRouter,lookupTerms} from './intent-route.js';
 import {memoryAddressBody} from './intent-jev.js';
 import {createIntentAnalysis} from './intent-analysis.js';
+import {installDream} from './dream.js';
+import {installDreamScheduler} from './dream-schedule.js';
+import {installDreamWeb} from './dream-web.js';
 
 const source = 'auto-memory';
 // The loaded manifest version plus the Git build it came from: a reload by the
@@ -46,11 +49,22 @@ export async function apply(ctx) {
   const tasks=createMemoryTasks(ctx);
   installTaskWeb(ctx,tasks);
   const deliver = tasks.deliver;
+  // Before registerMemory: its session listener must already see Dream sessions as excluded.
+  const dream=installDream(ctx,{store:storage.store,listKeys:storage.listKeys,
+    config:async()=> (await readDreamSettings(ctx)).config,
+    // The Feishu plugin offers the owner text only: the decision itself is made on the web.
+    onPending:({view})=>{const send=ctx.get?.('feishuOwnerMessenger')?.sendOwnerText;if(typeof send!=='function'||!view.items.length)return;
+      const labels={merge:'合并',rewrite:'改写',retire:'撤回',promote:'升为系统记忆'};
+      const lines=view.items.slice(0,8).map(i=>`${i.index+1}. ${labels[i.op]??i.op}${i.text?'：'+i.text:''}`);
+      void Promise.resolve(send(`【${view.scope==='system'?'系统记忆':'项目记忆'}整理】有 ${view.items.length} 项等待确认${view.expiresAt?'，'+view.expiresAt+' 前有效':''}。请在网页的「工作区记忆 → 记忆整理」或整理会话中确认。\n${lines.join('\n')}`)).catch(()=>{});}});
   const reader = registerMemory(ctx, null, recallJev, stage=>getModelOptions(ctx,stage), {
     deliver, tasks, taskUI:tasks.publish, sessionReader:createSessionReader, analysisSink:line=>console.info(line),
     enabled:async()=> (await getModelOptions(ctx,'TAG')).mode==='follow',
   }, storage);
   if(reader){registerQueryMemory(ctx,reader.lookup,reader.listProject);await installRestore(ctx,reader.readPinned);}
+  const dreamOptions={store:storage.store,listKeys:storage.listKeys,readConfig:()=>readDreamSettings(ctx),modifyConfig:change=>modifyDreamSettings(ctx,change)};
+  const scheduler=installDreamScheduler(ctx,dreamOptions);
+  installDreamWeb(ctx,{...dreamOptions,scheduler,dream});
 }
 
 export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({}), sidecarOptions={}, storage = createStorage(ctx)) {

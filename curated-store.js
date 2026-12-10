@@ -10,11 +10,11 @@ const schema = `
     version INTEGER NOT NULL, normalized TEXT NOT NULL UNIQUE);
   CREATE TABLE IF NOT EXISTS curated_versions (id TEXT NOT NULL, version INTEGER NOT NULL,
     request_id TEXT NOT NULL UNIQUE, message_id TEXT NOT NULL, text TEXT NOT NULL,
-    tags TEXT NOT NULL, sources TEXT NOT NULL, PRIMARY KEY(id,version));
+    tags TEXT NOT NULL, sources TEXT NOT NULL, created_at INTEGER, PRIMARY KEY(id,version));
   CREATE TABLE IF NOT EXISTS curated_requests (request_id TEXT PRIMARY KEY NOT NULL,
     fingerprint TEXT NOT NULL, result TEXT NOT NULL, sources TEXT NOT NULL);`;
 const digest = s => createHash('sha256').update(s).digest('hex');
-const normalize = s => s.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/[.!。！]+$/u, '').trim();
+export const normalize = s => s.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, ' ').replace(/[.!。！]+$/u, '').trim();
 function check(condition, code = 'invalid_request') {
   if (!condition) throw Object.assign(new Error(`Curated memory: ${code}`), { code });
 }
@@ -28,6 +28,12 @@ export function listCurated(db, limit = 64) {
     JOIN notes n ON n.note_key='curated:'||h.id
     JOIN curated_versions v ON v.id=h.id AND v.version=h.version ORDER BY n.id DESC LIMIT ?`)
     .all(limit).map(r => ({ ...r, tags: JSON.parse(r.tags) }));
+}
+
+// Versions written before 0.7 have no time; Dream backfills them from their first source.
+export function ensureCreatedAt(db) {
+  if (hasTable(db, 'curated_versions') && !db.prepare('PRAGMA table_info(curated_versions)').all().some(c => c.name === 'created_at'))
+    db.exec('ALTER TABLE curated_versions ADD COLUMN created_at INTEGER');
 }
 
 const hasTable = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
@@ -142,8 +148,8 @@ function commit(db, cmd, sessionScoped) {
       db.prepare('UPDATE curated_heads SET version=?,normalized=? WHERE id=?').run(version, normalized, id);
     } else db.prepare('INSERT INTO curated_heads(id,version,normalized) VALUES(?,?,?)').run(id, version, normalized);
     const labels = JSON.stringify(tags);
-    db.prepare(`INSERT INTO curated_versions (id,version,request_id,message_id,text,tags,sources)
-      VALUES(?,?,?,?,?,?,?)`).run(id, version, requestId, messageId, text, labels, JSON.stringify(sources));
+    db.prepare(`INSERT INTO curated_versions (id,version,request_id,message_id,text,tags,sources,created_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(id, version, requestId, messageId, text, labels, JSON.stringify(sources), Date.now());
     // Replace only our prior projection. Reinsert to keep the active version in JEV's recency window.
     if (action === 'update') db.prepare('DELETE FROM notes WHERE note_key=?').run('curated:' + id);
     db.prepare('INSERT INTO notes(note_key,message_id,text,tags) VALUES(?,?,?,?)')
@@ -164,6 +170,7 @@ export function applyCurated(db, input, { sessionScoped = false } = {}) {
   db.exec(nested ? 'SAVEPOINT curated_write' : 'BEGIN IMMEDIATE');
   try {
     db.exec(schema);
+    ensureCreatedAt(db);
     const result = commit(db, cmd, sessionScoped);
     db.exec(nested ? 'RELEASE curated_write' : 'COMMIT');
     return result;

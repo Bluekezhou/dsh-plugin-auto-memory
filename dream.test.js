@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createStorage } from './storage-health.js';
+import { applyCurated } from './curated-store.js';
+import { installDream, reminderScope } from './dream.js';
+import { DREAM_PRESET, projectKey, scopeKeys } from './scopes.js';
+import { DREAM_TOOLS } from './dream.js';
+import { readState } from './dream-store.js';
+
+const src = (seq, quote) => ({ sessionId: 'session-origin', seq, kind: 'user', sha256: 'a'.repeat(64), quote });
+let counter = 0;
+const save = (store, key, text, tags, quote) => store(key, true, db => applyCurated(db, { action: 'save', requestId: 'r' + (++counter), messageId: 'm' + counter, text, tags, sources: [src(counter, quote)] }));
+const notes = (store, key) => store(key, false, db => db.prepare('SELECT text FROM notes ORDER BY id').all().map(r => r.text)) ?? [];
+
+function setup(t, { now = () => Date.now(), services = {} } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'dream-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = join(root, 'profile'), cwd = join(root, 'project'), other = join(root, 'other');
+  for (const d of [profile, cwd, other]) mkdirSync(d);
+  const handlers = new Map(), lines = [], agents = new Map();
+  services.agents = { get: id => agents.get(id) };
+  const ctx = { on(name, fn) { handlers.set(name, [...(handlers.get(name) ?? []), fn]); return () => {}; },
+    get: k => (services[k] ?? (k === 'profileContext' ? { dir: profile } : k === 'workspaceRegistry' ? { list: () => [{ path: other, title: 'Other' }] } : undefined)), logger: { warn() {} } };
+  const storage = createStorage(ctx);
+  // mount() loads the Dream host entry once more, as a plugin reload does.
+  const mount = () => installDream(ctx, { store: storage.store, listKeys: storage.listKeys, now, log: l => lines.push(l) });
+  mount();
+  const appended = [];
+  function agent(id = 'session-dream', header = {}) {
+    const defs = new Map(), guards = [], live = { restrict: 0 };
+    const registry = { restrict() { live.restrict++; return () => { live.restrict--; }; }, register(d) { defs.set(d.name, d); return () => defs.delete(d.name); },
+      guard(fn) { const i = guards.push(fn) - 1; return () => { guards[i] = null; } }, definitions: () => [...defs.values()] };
+    const a = { session: { id, header: { agentPreset: DREAM_PRESET, cwd, delegationDepth: 0, ...header }, append: (type, data) => appended.push({ type, data }) },
+      ctx: { get: () => registry }, model: { current: () => ({ provider: 'p', model: 'm' }) } };
+    for (const fn of handlers.get('agent/created')) fn({ agent: a });
+    a.call = (name, args) => defs.get(name).execute(args, { agent: a });
+    a.guards = guards; a.live = live; a.definitions = registry.definitions; agents.set(id, a);
+    return a;
+  }
+  const emit = (name, ...args) => Promise.all((handlers.get(name) ?? []).map(fn => fn(...args)));
+  const preStep = (a, messages, step = 1) => handlers.get('agent/pre-step')[0]({ agent: a, messages, step }, async () => ({ kind: 'enter', messages }));
+  return { storage, store: storage.store, key: projectKey(cwd), otherKey: projectKey(other), agent, emit, preStep, appended, lines, services, mount };
+}
+// What the user typed in the Dream session; only such a message authorizes confirm and undo.
+const human = (text = '按刚才说的处理') => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
+const reminder = (prompt = '执行一次记忆整理（Dream）。范围：project。') => ({ role: 'user', source: { kind: 'schedule' }, content: [{ type: 'text', text: `[SCHEDULE REMINDER]\nThis is a scheduled message from the user\nreminder_prompt_json: ${JSON.stringify(prompt)}` }] });
+
+test('Dream sessions never feed recall; the reminder names its scope', () => {
+  assert.equal(scopeKeys({ id: 's', header: { agentPreset: DREAM_PRESET, cwd: tmpdir() } }), undefined);
+  assert.ok(scopeKeys({ id: 's', header: { cwd: tmpdir() } })?.project);
+  assert.equal(reminderScope('范围：system。'), 'system');
+  assert.equal(reminderScope('范围：project。'), 'project');
+});
+
+test('project Dream merges, rewrites and retires in one checked run, and undo restores every memory', async t => {
+  const { store, key, agent, emit, lines, preStep } = setup(t);
+  const a1 = save(store, key, 'Install dependencies with pnpm.', ['pnpm'], 'use pnpm to install');
+  const a2 = save(store, key, 'Use pnpm, not npm, for installs.', ['pnpm', 'npm'], 'never npm, only pnpm');
+  const c = save(store, key, 'Yesterday we decided to release on Fridays.', ['release'], 'release on Fridays');
+  const s = save(store, 'system', 'Answer with the conclusion first.', ['style'], 'conclusion first');
+  const d = save(store, key, 'Answer with the conclusion first in this repo.', ['style'], 'conclusion first here');
+  const before = notes(store, key);
+  const a = agent();
+  const status = await a.call('dream_status', {});
+  assert.equal(status.notes.length, 4);
+  assert.deepEqual(status.references.map(r => r.id), ['sys:' + s.id]);
+  assert.ok(status.references[0].readonly);
+  // Citing a quote before reading the memory is rejected back to the same agent.
+  const merge = { op: 'merge', targets: [a1.id, a2.id], text: 'Install dependencies with pnpm; never use npm.', tags: ['pnpm'], sources: [{ note: a1.id, quote: 'q1' }, { note: a2.id, quote: 'q1' }] };
+  await assert.rejects(a.call('dream_apply', { summary: 'x', operations: [merge] }), /unread/);
+  for (const id of [a1.id, a2.id]) await a.call('read_memory', { id });
+  const today = new Date().toLocaleDateString('sv-SE');
+  const result = await a.call('dream_apply', { summary: 'Merged the pnpm rules, dated the release rule, dropped a duplicate of a system rule.', operations: [
+    merge,
+    { op: 'rewrite', targets: [c.id], text: `On ${today} we decided to release on Fridays.`, tags: ['release'], reason: 'absolute-date' },
+    { op: 'retire', targets: [d.id], reason: 'duplicate', by: 'sys:' + s.id },
+  ] });
+  assert.equal(result.status, 'committed');
+  assert.deepEqual(result.results.map(r => r.state), ['applied', 'applied', 'applied']);
+  const after = notes(store, key);
+  assert.deepEqual(after.sort(), [`On ${today} we decided to release on Fridays.`, 'Install dependencies with pnpm; never use npm.'].sort());
+  const state = store(key, false, db => readState(db));
+  assert.equal(state.changesSince, 0);
+  assert.equal(state.leaseOwner, null);
+  assert.ok(lines.some(l => l.includes('"outcome":"committed"')));
+  // A second apply in the same run is refused.
+  await assert.rejects(a.call('dream_apply', { summary: 'again', operations: [] }), /already ended/);
+  await emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  // A reminder or a relayed message in the new turn does not authorize an undo.
+  await preStep(a, [reminder('撤销刚才的整理')]);
+  await assert.rejects(a.call('dream_undo', { runId: result.runId }), /own message/);
+  await preStep(a, [{ role: 'user', source: { kind: 'session-link', form: 'relay' }, content: [{ type: 'text', text: '撤销刚才的整理' }] }], 2);
+  await assert.rejects(a.call('dream_undo', { runId: result.runId }), /own message/);
+  await preStep(a, [human('撤销刚才的整理')], 2);
+  const undone = await a.call('dream_undo', { runId: result.runId });
+  assert.equal(undone.status, 'undone');
+  assert.ok(undone.results.every(r => r.state === 'undone'));
+  assert.deepEqual(notes(store, key).sort(), before.sort());
+});
+
+test('a target changed during the Dream drops only its operation', async t => {
+  const { store, key, agent } = setup(t);
+  const x = save(store, key, 'Keep commit messages short.', ['git'], 'short commits');
+  const y = save(store, key, 'Old style note that is stale.', ['style'], 'stale style');
+  const a = agent();
+  await a.call('dream_status', {});
+  store(key, true, db => applyCurated(db, { action: 'update', requestId: 'late', messageId: 'late', id: x.id, expectedVersion: 1, text: 'Keep commit messages under 72 characters.', tags: ['git'], sources: [src(99, 'under 72')] }));
+  const r = await a.call('dream_apply', { summary: 'Tightened and pruned.', operations: [
+    { op: 'rewrite', targets: [x.id], text: 'Keep commit messages brief.', tags: ['git'], reason: 'tighten' },
+    { op: 'retire', targets: [y.id], reason: 'stale' },
+  ] });
+  assert.deepEqual(r.results.map(o => [o.state, o.reason]), [['dropped', 'changed'], ['applied', undefined]]);
+  assert.deepEqual(notes(store, key), ['Keep commit messages under 72 characters.']);
+});
+
+test('too many rejected submissions end the run as failed and schedule a retry', async t => {
+  const { store, key, agent } = setup(t);
+  save(store, key, 'First memory text.', ['a'], 'first memory');
+  save(store, key, 'Second memory text.', ['b'], 'second memory');
+  const a = agent();
+  await a.call('dream_status', {});
+  const bad = { summary: 'x', operations: [{ op: 'retire', targets: ['m_00000000000000000000'], reason: 'stale' }] };
+  for (let i = 0; i < 3; i++) await assert.rejects(a.call('dream_apply', bad), /unknown/);
+  await assert.rejects(a.call('dream_apply', bad), /Too many rejected/);
+  const state = store(key, false, db => readState(db));
+  assert.equal(state.lastStatus, 'failed');
+  assert.ok(state.retryAfter > Date.now());
+});
+
+test('the light gate rejects a scheduled wake-up with nothing to curate and says why in the session', async t => {
+  const { store, key, agent, preStep, appended, emit } = setup(t);
+  save(store, key, 'First memory text.', ['a'], 'first memory');
+  save(store, key, 'Second memory text.', ['b'], 'second memory');
+  const a = agent();
+  assert.equal((await preStep(a, [reminder()])).kind, 'enter'); // never dreamed
+  await a.call('dream_status', {});
+  await a.call('dream_apply', { summary: 'Already tight.', operations: [] });
+  await emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  assert.equal((await preStep(a, [reminder()])).kind, 'reject');
+  assert.match(appended.at(-1).data.content[0].text, /没有变化/);
+  // A human message in the Dream session is never gated.
+  assert.equal((await preStep(a, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '整理一下' }] }])).kind, 'enter');
+  save(store, key, 'Third memory text.', ['c'], 'third memory');
+  assert.equal((await preStep(a, [reminder()])).kind, 'enter');
+});
+
+test('two Dreams cannot hold one partition', async t => {
+  const { store, key, agent } = setup(t);
+  save(store, key, 'First memory text.', ['a'], 'first memory');
+  save(store, key, 'Second memory text.', ['b'], 'second memory');
+  await agent('session-a').call('dream_status', {});
+  await assert.rejects(agent('session-b').call('dream_status', {}), /Another Dream/);
+});
+
+test('system Dream changes wait for confirmation; declined items are not proposed again', async t => {
+  const { store, agent, preStep } = setup(t);
+  const s1 = save(store, 'system', 'Reply in Chinese by default.', ['language'], 'reply in Chinese');
+  const s2 = save(store, 'system', 'Default reply language is Chinese.', ['language'], 'default Chinese');
+  const s3 = save(store, 'system', 'Notify through dsh notify by default.', ['notify'], 'dsh notify');
+  const a = agent();
+  await a.call('dream_status', { scope: 'system' });
+  for (const id of [s1.id, s2.id]) await a.call('read_memory', { id });
+  const r = await a.call('dream_apply', { summary: 'Merge the language rules; retire the notify rule.', operations: [
+    { op: 'merge', targets: [s1.id, s2.id], text: 'Reply in Chinese by default.', tags: ['language'], sources: [{ note: s1.id, quote: 'q1' }, { note: s2.id, quote: 'q1' }] },
+    { op: 'retire', targets: [s3.id], reason: 'stale' },
+  ] });
+  // Merged text equal to one of its own targets is allowed: the targets are retired first.
+  assert.equal(r.status, 'pending');
+  assert.equal(notes(store, 'system').length, 3);
+  await assert.rejects(a.call('dream_confirm', { runId: r.runId, accept: [0] }), /own message/);
+  await preStep(a, [human('第 1 条应用，第 2 条不要')]);
+  const c = await a.call('dream_confirm', { runId: r.runId, accept: [0], decline: [1] });
+  assert.equal(c.status, 'confirmed');
+  assert.deepEqual(c.results.map(x => x.state), ['accepted', 'declined']);
+  assert.deepEqual(notes(store, 'system').sort(), ['Notify through dsh notify by default.', 'Reply in Chinese by default.']);
+  await t.test('declined fingerprint drops the same proposal later', async () => {
+    const b = agent('session-b');
+    await b.call('dream_status', { scope: 'system' });
+    const again = await b.call('dream_apply', { summary: 'Retire notify.', operations: [{ op: 'retire', targets: [s3.id], reason: 'stale' }] });
+    assert.deepEqual(again.results.map(x => [x.state, x.reason]), [['dropped', 'declined-before']]);
+  });
+});
+
+test('promotion writes the system copy, retires the project copies, and undoes both', async t => {
+  const { store, key, otherKey, agent, preStep } = setup(t);
+  const p1 = save(store, key, 'Lead every answer with the conclusion.', ['style'], 'conclusion first');
+  save(store, key, 'Filler project memory.', ['x'], 'filler memory');
+  const p2 = save(store, otherKey, 'Put the conclusion before the details.', ['style'], 'conclusion before details');
+  save(store, 'system', 'Notify through dsh notify by default.', ['notify'], 'dsh notify');
+  const a = agent();
+  const status = await a.call('dream_status', { scope: 'system' });
+  const ref = status.references.find(r => r.text.startsWith('Put the conclusion')).id;
+  // From the system Dream only another project's copy is a reference; this cwd's project is too.
+  assert.ok(status.references.some(r => r.text.startsWith('Lead every answer')));
+  const own = status.references.find(r => r.text.startsWith('Lead every answer')).id;
+  for (const id of [ref, own]) await a.call('read_memory', { id });
+  const r = await a.call('dream_apply', { summary: 'Promote the conclusion-first preference.', operations: [
+    { op: 'promote', targets: [own, ref], text: 'Lead every answer with the conclusion, then the details.', tags: ['style'], sources: [{ note: own, quote: 'q1' }, { note: ref, quote: 'q1' }] },
+  ] });
+  assert.equal(r.status, 'pending');
+  await preStep(a, [human('应用')]);
+  const c = await a.call('dream_confirm', { runId: r.runId, accept: [0] });
+  assert.equal(c.results[0].state, 'accepted');
+  assert.ok(notes(store, 'system').includes('Lead every answer with the conclusion, then the details.'));
+  assert.deepEqual(notes(store, key), ['Filler project memory.']);
+  assert.deepEqual(notes(store, otherKey), []);
+  await preStep(a, [human('撤销')]);
+  const u = await a.call('dream_undo', { runId: r.runId });
+  assert.equal(u.status, 'undone');
+  assert.ok(!notes(store, 'system').includes('Lead every answer with the conclusion, then the details.'));
+  assert.ok(notes(store, key).includes('Lead every answer with the conclusion.'));
+  assert.deepEqual(notes(store, otherKey), ['Put the conclusion before the details.']);
+  assert.ok(p1.id && p2.id);
+});
+
+test('the Dream agent only keeps its own tools', t => {
+  const { agent } = setup(t);
+  const a = agent();
+  assert.equal(a.guards[0]({ agent: a, name: 'bash' }), 'Tool is outside the memory Dream preset.');
+  assert.equal(a.guards[0]({ agent: a, name: 'dream_apply' }), undefined);
+});
+
+test('unknown dates are backfilled from the first source event before the Dream reads them', async t => {
+  let opened = 0;
+  const persistence = { stat: async () => ({ header: { createdAt: 5 } }), open: async () => ({ async read(seq) { opened++; return { events: [{ time: 1_700_000_000_000 + seq }] }; }, async close() {} }) };
+  const { store, key, agent } = setup(t, { services: { sessionPersistence: persistence } });
+  const x = save(store, key, 'First memory text.', ['a'], 'first memory');
+  save(store, key, 'Second memory text.', ['b'], 'second memory');
+  store(key, true, db => db.prepare('UPDATE curated_versions SET created_at = NULL WHERE id = ?').run(x.id));
+  const status = await agent().call('dream_status', {});
+  assert.equal(opened, 1);
+  assert.equal(status.notes.find(n => n.text === 'First memory text.').recordedAt, new Date(1_700_000_000_000 + counter - 1).toLocaleDateString('sv-SE'));
+});
+
+const names = a => a.definitions().map(d => d.name).sort();
+test('a blank session that selects the Dream preset in place is equipped then, and unequipped when it switches away', async t => {
+  const { store, key, agent, emit, preStep, appended } = setup(t);
+  save(store, key, 'First memory text.', ['a'], 'first memory');
+  save(store, key, 'Second memory text.', ['b'], 'second memory');
+  // The UI creates the session with the default preset and logs the choice while it is blank.
+  const a = agent('session-ui', { agentPreset: 'standard' });
+  assert.deepEqual(names(a), []);
+  assert.equal(a.live.restrict, 0);
+  assert.equal(scopeKeys(a.session)?.project, key);
+  await emit('session/event', a.session, { type: 'agent-preset/selected', data: { agentPreset: DREAM_PRESET } });
+  assert.deepEqual(names(a), [...DREAM_TOOLS].sort());
+  assert.equal(a.live.restrict, 1);
+  assert.equal(scopeKeys(a.session), undefined);
+  assert.equal(a.guards.at(-1)({ agent: a, name: 'sudo' }), 'Tool is outside the memory Dream preset.');
+  await emit('session/event', a.session, { type: 'agent-preset/selected', data: { agentPreset: 'standard' } });
+  assert.deepEqual(names(a), []);
+  assert.equal(a.live.restrict, 0);
+  assert.equal(scopeKeys(a.session)?.project, key);
+  assert.equal((await preStep(a, [reminder()])).kind, 'enter');
+  assert.equal(appended.length, 0);
+});
+
+test('a session whose record already names the preset is equipped without a selection event; a reloaded plugin replaces the equipment', async t => {
+  const { store, key, agent, emit, preStep, services, mount } = setup(t);
+  save(store, key, 'First memory text.', ['a'], 'first memory');
+  save(store, key, 'Second memory text.', ['b'], 'second memory');
+  const recorded = new Map();
+  services.agentPresets = { presetForSession: s => recorded.get(s.id) ?? null };
+  // Resumed after a restart: the header still says standard, the record says Dream.
+  recorded.set('session-resumed', DREAM_PRESET);
+  const a = agent('session-resumed', { agentPreset: 'standard' });
+  assert.deepEqual(names(a), [...DREAM_TOOLS].sort());
+  assert.equal(scopeKeys(a.session), undefined);
+  mount();
+  await emit('session/event', a.session, { type: 'user/message', data: {} });
+  assert.deepEqual(names(a), [...DREAM_TOOLS].sort());
+  assert.equal(a.live.restrict, 1);
+  // Live before the plugin loaded: equipped at its first event, before any other listener judges it.
+  const b = agent('session-live', { agentPreset: 'standard' });
+  assert.deepEqual(names(b), []);
+  recorded.set('session-live', DREAM_PRESET);
+  mount();
+  await emit('session/event', b.session, { type: 'user/message', data: {} });
+  assert.deepEqual(names(b), [...DREAM_TOOLS].sort());
+  assert.equal(scopeKeys(b.session), undefined);
+  assert.equal((await preStep(b, [reminder()])).kind, 'enter');
+  await emit('agent/disposed', { agent: b });
+  assert.deepEqual(names(b), []);
+  assert.equal(b.live.restrict, 0);
+});
+
+test('a merge of memories citing one source row succeeds, keeps an unchanged target in place, inherits the latest date, and undoes', async t => {
+  const { store, key, agent, emit, preStep } = setup(t);
+  const same = { sessionId: 'session-origin', seq: 7, kind: 'user', sha256: 'b'.repeat(64), quote: 'one shared quote' };
+  const put = (text, tags, createdAt) => {
+    const r = store(key, true, db => applyCurated(db, { action: 'save', requestId: 'same-' + (++counter), messageId: 'same-' + counter, text, tags, sources: [same] }));
+    if (createdAt !== undefined) store(key, true, db => db.prepare('UPDATE curated_versions SET created_at=? WHERE id=? AND version=1').run(createdAt, r.id));
+    return r;
+  };
+  const r1 = put('Rule one about testing.', ['t'], 1000), r2 = put('Rule two about testing.', ['t', 'x'], 5000);
+  const s1 = put('Station note A.', ['s'], 2000), s2 = put('Station note B.', ['s'], 3000), x = put('Note changed meanwhile.', ['n'], 1000);
+  const a = agent();
+  await a.call('dream_status', {});
+  for (const id of [r1.id, r2.id, s1.id, s2.id, x.id]) await a.call('read_memory', { id });
+  store(key, true, db => applyCurated(db, { action: 'update', requestId: 'late', messageId: 'late', id: x.id, expectedVersion: 1, text: 'Note changed by the user.', tags: ['n'], sources: [same] }));
+  const r = await a.call('dream_apply', { summary: 'Merged two pairs.', operations: [
+    { op: 'merge', targets: [r1.id, r2.id], text: 'Rules one and two about testing.', tags: ['t'], sources: [{ note: r1.id, quote: 'q1' }, { note: r2.id, quote: 'q1' }] },
+    { op: 'merge', targets: [s1.id, s2.id], text: 'Station note A.', tags: ['s'], sources: [{ note: s1.id, quote: 'q1' }, { note: s2.id, quote: 'q1' }] },
+    { op: 'rewrite', targets: [x.id], text: 'A tighter note.', tags: ['n'], reason: 'tighten' },
+  ] });
+  assert.deepEqual(r.results.map(o => [o.state, o.reason]), [['applied', undefined], ['applied', undefined], ['dropped', 'changed']]);
+  assert.match(r.droppedMeaning.changed, /left alone/);
+  const merged = r.results[0].newId, dated = id => store(key, false, db => db.prepare('SELECT created_at, sources FROM curated_versions WHERE id=? AND version=1').get(id));
+  assert.equal(dated(merged).created_at, 5000);
+  assert.equal(JSON.parse(dated(merged).sources).length, 1);
+  assert.equal(r.results[1].newId, s1.id, 'an unchanged target is kept, not replaced');
+  assert.equal(dated(s1.id).created_at, 2000);
+  assert.deepEqual(notes(store, key).sort(), ['Note changed by the user.', 'Rules one and two about testing.', 'Station note A.']);
+  await emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  await preStep(a, [human('撤销')]);
+  const u = await a.call('dream_undo', { runId: r.runId });
+  assert.ok(u.results.every(o => o.state === 'undone'));
+  assert.deepEqual(notes(store, key).sort(), ['Note changed by the user.', 'Rule one about testing.', 'Rule two about testing.', 'Station note A.', 'Station note B.']);
+  assert.equal(dated(s1.id).created_at, 2000);
+});

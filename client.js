@@ -23,6 +23,18 @@ window.__ModuleLoader__.load({
         loading: '正在读取设置…', retry: '重新读取', loadError: '未能读取设置。请检查连接后重试。',
         denied: '当前连接无权管理工作区记忆设置。', invalid: '未能保存。请检查地址、模型 ID 和密钥格式。',
         saveError: '未能确认保存结果。请检查连接后重试。',
+        dreamTitle: '记忆整理', dreamIntro: '把一个项目或系统范围的记忆一起过一遍：合并重复、把相对日期改成具体日期、撤回过时条目。整理在各自的会话里进行，任务和投递记录在「自动化任务」页。系统范围的改动先在这里等你确认。',
+        dreamEnable: '启用自动整理', dreamHint: '开启后，某个范围距上次整理超过设定时长、期间新建会话够多、且记忆有变化时，下一次对话结束就会启动一次整理，按整理会话的模型计费。第一次开启后，每个范围都会在下一次对话结束时整理一次。',
+        dreamHours: '最少间隔（小时）', dreamSessions: '期间最少新会话数', dreamCadence: '定时兜底', cadenceWeekly: '每周日 04:00', cadenceDaily: '每天 04:00', cadenceOff: '关闭：只在满足条件或手动时整理',
+        dreamConfirmProject: '项目范围先确认再生效', dreamConfirmSystem: '系统范围先确认再生效',
+        dreamTasks: '整理任务', dreamPending: '待确认', dreamRuns: '整理记录', dreamNoRuns: '还没有整理记录。',
+        dreamRunNow: '立即整理', dreamRestore: '恢复任务', dreamTaskRemoved: '任务已在自动化任务页删除', dreamTaskActive: '定时运行中', dreamTaskPaused: '已暂停', dreamLast: '上次整理 {t}', dreamNever: '从未整理', dreamNext: '下次 {t}', dreamMemories: '{n} 条记忆',
+        dreamApply: '应用所选', dreamDiscard: '全部放弃', dreamSnooze: '24 小时后再提醒', dreamView: '查看整理会话', dreamUndo: '撤销本次整理', dreamGotIt: '知道了',
+        dreamMerge: '合并', dreamRewrite: '改写', dreamRetire: '撤回', dreamPromote: '升为系统记忆',
+        reasonAbsoluteDate: '写明日期', reasonTighten: '精简表述', reasonRetag: '规范标签', reasonDuplicate: '重复', reasonSuperseded: '被新约定取代', reasonStale: '已过时',
+        dreamPendingTitle: '{scope}整理有 {n} 项待确认', dreamSystem: '系统记忆', dreamProject: '项目记忆', dreamPendingUntil: '{t} 前有效；过期视为放弃，不会改动任何记忆。',
+        dreamNoticeTitle: '项目记忆已整理：合并 {merge}、改写 {rewrite}、撤回 {retire}', dreamTriggerEvent: '对话结束触发', dreamTriggerSchedule: '定时触发', dreamTriggerManual: '手动',
+        dreamWorking: '正在处理…', dreamLoadError: '未能读取整理信息，请刷新后重试。', dreamSaved: '已保存。', dreamActionError: '操作未能完成，请刷新后重试。',
         submitting: '正在提交…', taskTitle: '记忆任务', offline: '暂时无法读取任务，已暂停提交。连接恢复后会自动刷新。', supplement: '补充说明', submitText: '提交说明', stale: '任务已更新或关闭，请查看最新状态。', taskError: '未能确认提交结果，请查看最新任务后重试。', dismiss: '关闭提示', countdown: '{n} 秒后自动隐藏',
       },
       en: {
@@ -44,6 +56,18 @@ window.__ModuleLoader__.load({
         loading: 'Loading settings…', retry: 'Reload settings', loadError: 'Could not load settings. Check the connection and try again.',
         denied: 'This connection cannot manage workspace memory settings.', invalid: 'Could not save. Check the URL, model ID and API key format.',
         saveError: 'Could not confirm the save. Check the connection and try again.',
+        dreamTitle: 'Memory dreams', dreamIntro: 'Go over every memory of one project or of the system: merge duplicates, turn relative dates into explicit ones, retire stale notes. Each dream runs in its own conversation; its task and deliveries are on the Automation tasks page. System changes wait here for your decision.',
+        dreamEnable: 'Enable automatic dreams', dreamHint: 'When on, a partition is dreamed after the next conversation once enough time has passed since its last dream, enough new conversations were started and its memories changed. The dream conversation’s model is billed. The first time, every partition is dreamed after its next conversation.',
+        dreamHours: 'Minimum hours since the last dream', dreamSessions: 'Minimum new conversations', dreamCadence: 'Scheduled fallback', cadenceWeekly: 'Sundays at 04:00', cadenceDaily: 'Every day at 04:00', cadenceOff: 'Off: only when due, or by hand',
+        dreamConfirmProject: 'Project changes wait for my confirmation', dreamConfirmSystem: 'System changes wait for my confirmation',
+        dreamTasks: 'Dream tasks', dreamPending: 'Waiting for you', dreamRuns: 'History', dreamNoRuns: 'No dreams yet.',
+        dreamRunNow: 'Dream now', dreamRestore: 'Restore task', dreamTaskRemoved: 'The task was deleted on the Automation tasks page', dreamTaskActive: 'Scheduled', dreamTaskPaused: 'Paused', dreamLast: 'Last dream {t}', dreamNever: 'Never dreamed', dreamNext: 'Next {t}', dreamMemories: '{n} memories',
+        dreamApply: 'Apply selected', dreamDiscard: 'Discard all', dreamSnooze: 'Remind me in 24 hours', dreamView: 'Open the dream conversation', dreamUndo: 'Undo this dream', dreamGotIt: 'Got it',
+        dreamMerge: 'Merge', dreamRewrite: 'Rewrite', dreamRetire: 'Retire', dreamPromote: 'Promote to system',
+        reasonAbsoluteDate: 'explicit date', reasonTighten: 'tightened', reasonRetag: 'retagged', reasonDuplicate: 'duplicate', reasonSuperseded: 'superseded', reasonStale: 'stale',
+        dreamPendingTitle: '{scope} dream has {n} items waiting', dreamSystem: 'System memory', dreamProject: 'Project memory', dreamPendingUntil: 'Valid until {t}; an expired list is dropped and changes nothing.',
+        dreamNoticeTitle: 'Project memories dreamed: {merge} merged, {rewrite} rewritten, {retire} retired', dreamTriggerEvent: 'after a conversation', dreamTriggerSchedule: 'scheduled', dreamTriggerManual: 'by hand',
+        dreamWorking: 'Working…', dreamLoadError: 'Could not read the dream state. Refresh and try again.', dreamSaved: 'Saved.', dreamActionError: 'The action did not complete. Refresh and try again.',
         submitting: 'Submitting…', taskTitle: 'Memory tasks', offline: 'Tasks are unavailable. Submission is paused until the next refresh.', supplement: 'Additional details', submitText: 'Submit details', stale: 'This task changed or closed. Check the latest state.', taskError: 'Submission could not be confirmed. Check the latest tasks before retrying.', dismiss: 'Dismiss notice', countdown: 'Hides in {n}s',
       },
     };
@@ -54,7 +78,7 @@ window.__ModuleLoader__.load({
       .dsh-memory-settings header,.dsh-memory-settings footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
       .dsh-memory-settings label:not(.dsh-memory-check){display:grid;gap:4px}.dsh-memory-check{display:flex;align-items:center;gap:6px}
       .dsh-memory-settings small,.dsh-memory-settings .hint{font:var(--dsw-font-xxs-12);color:var(--dsw-alias-label-secondary)}
-      .dsh-memory-settings input:not([type=checkbox]),.dsh-memory-settings button{box-sizing:border-box;min-height:32px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-module-platform);padding:5px 10px;color:inherit;font:inherit}
+      .dsh-memory-settings input:not([type=checkbox]),.dsh-memory-settings select,.dsh-memory-settings button{box-sizing:border-box;min-height:32px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-module-platform);padding:5px 10px;color:inherit;font:inherit}
       .dsh-memory-settings label:not(.dsh-memory-check){min-width:0}.dsh-memory-settings input:not([type=checkbox]){width:100%;min-width:0}.dsh-memory-settings button{justify-self:start;cursor:pointer}
       .dsh-memory-settings button:enabled:hover{background:var(--dsw-alias-interactive-bg-hover)}.dsh-memory-settings :disabled{opacity:.6;cursor:default}
       .dsh-memory-settings [role=alert]{color:var(--dsw-alias-state-error-primary)}
@@ -297,7 +321,130 @@ window.__ModuleLoader__.load({
           protect: c=>protect.current?.(c), key: `${card.id}:${card.version}`, card, busy: !!pending || offline,
           pendingKey: pending?.id === card.id && pending.version === card.version ? pending.key : null, submit: (...args) => action.current?.(...args), t }))) : null;
     }
-    function Page({ t, call }) {
+    // The Dream: settings, the lists that wait for the owner and what a conversation shows.
+    async function dreamCall(payload, signal) {
+      const opts = { method: 'GET', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal, headers: { Accept: 'application/json' } };
+      if (payload) { opts.method = 'POST'; opts.headers['Content-Type'] = 'application/json'; opts.headers['X-Auto-Memory-Dream'] = '1'; opts.body = JSON.stringify(payload); }
+      const res = await fetch('/api/auto-memory/dream', opts);
+      if (!res.ok) throw new Error([401, 403].includes(res.status) ? 'denied' : 'failed');
+      const raw = await res.json();
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || (!payload && (typeof raw.config?.enabled !== 'boolean' || !Array.isArray(raw.tasks) || !Array.isArray(raw.pending) || !Array.isArray(raw.runs)))) throw new Error('failed');
+      return raw;
+    }
+    const OPS = { merge: 'dreamMerge', rewrite: 'dreamRewrite', retire: 'dreamRetire', promote: 'dreamPromote' };
+    const REASONS = { 'absolute-date': 'reasonAbsoluteDate', tighten: 'reasonTighten', retag: 'reasonRetag', duplicate: 'reasonDuplicate', superseded: 'reasonSuperseded', stale: 'reasonStale' };
+    const itemText = (t, item) => `${t(OPS[item.op] ?? 'dreamRewrite')}：${item.before.join('；')}${item.op === 'retire' ? '' : ` → ${item.text}`}${item.reason && REASONS[item.reason] ? `（${t(REASONS[item.reason])}）` : ''}`;
+    const dreamCss = `
+      .dsh-memory-dream{display:grid;gap:8px;min-width:0}.dsh-memory-dream-list{display:grid;gap:6px}.dsh-memory-dream-list label{display:grid;grid-template-columns:auto 1fr;gap:8px;align-items:start}
+      .dsh-memory-dream footer,.dsh-memory-dream .choices{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.dsh-memory-dream ul{margin:0;padding-inline-start:18px}.dsh-memory-dream li{margin:4px 0}
+      .dsh-memory-dream small,.dsh-memory-dream p{overflow-wrap:anywhere}.dsh-memory-dream :is(button,input,select):disabled{opacity:.6;cursor:default}
+    `;
+    const scopeName = (t, scope) => t(scope === 'system' ? 'dreamSystem' : 'dreamProject');
+    const triggerName = (t, r) => t(r.trigger === 'schedule' ? 'dreamTriggerSchedule' : r.trigger === 'event' ? 'dreamTriggerEvent' : 'dreamTriggerManual');
+    /** A list that waits for the owner: pick items, apply them and decline the rest, or decline all. */
+    function PendingList({ list, t, act, busy, extra }) {
+      const [picked, setPicked] = useState(list.items.map(i => i.index));
+      return h('div', { className: 'dsh-memory-dream-list' },
+        h('strong', null, t('dreamPendingTitle').replace('{scope}', scopeName(t, list.scope)).replace('{n}', list.items.length)),
+        list.expiresAt && h('small', null, t('dreamPendingUntil').replace('{t}', list.expiresAt)),
+        list.items.map(i => h('label', { key: i.index, className: 'dsh-memory-check' }, h('input', { type: 'checkbox', disabled: busy, checked: picked.includes(i.index),
+          onChange: () => setPicked(cur => (cur.includes(i.index) ? cur.filter(x => x !== i.index) : [...cur, i.index])) }), h('span', null, itemText(t, i)))),
+        h('footer', null,
+          h('button', { type: 'button', disabled: busy || !picked.length, onClick: () => act({ action: 'confirm', key: list.key, runId: list.runId, accept: picked, decline: list.items.map(i => i.index).filter(i => !picked.includes(i)) }) }, t('dreamApply')),
+          h('button', { type: 'button', disabled: busy, onClick: () => act({ action: 'confirm', key: list.key, runId: list.runId, decline: list.items.map(i => i.index) }) }, t('dreamDiscard')),
+          extra));
+    }
+    function DreamSettings({ t, call, open }) {
+      const [data, setData] = useState(null), [form, setForm] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(''), [note, setNote] = useState('');
+      const alive = useRef(null);
+      const load = async signal => { const d = await call(null, signal); if (!signal.aborted) { setData(d); setForm(d.config); } };
+      useEffect(() => {
+        const c = new AbortController(); alive.current = c;
+        load(c.signal).catch(e => { if (!c.signal.aborted) setError(e?.message === 'denied' ? 'denied' : 'dreamLoadError'); });
+        return () => c.abort();
+      }, []);
+      async function act(payload, label, done) {
+        const c = alive.current;
+        if (!c || busy) return;
+        setBusy(label); setNote('');
+        try { await call(payload, c.signal); if (!c.signal.aborted) { await load(c.signal); if (!c.signal.aborted && done) setNote(done()); } }
+        catch (e) { if (!c.signal.aborted) setError(e?.message === 'denied' ? 'denied' : 'dreamActionError'); }
+        finally { if (!c.signal.aborted) setBusy(''); }
+      }
+      const at = ms => (Number.isSafeInteger(ms) && ms > 0 ? new Date(ms).toLocaleString() : '');
+      const { confirm, ...rest } = form ?? {};
+      const button = (label, onClick, disabled, key) => h('button', { key, type: 'button', disabled: disabled || !!busy, onClick }, label);
+      const pendingRun = data?.pending?.length ? 'confirm' : null;
+      return h('form', { className: 'dsh-memory-dream', 'aria-label': t('dreamTitle'), onSubmit: e => { e.preventDefault(); return act({ action: 'config', ...rest, confirmProject: confirm.project, confirmSystem: confirm.system }, 'config', () => 'dreamSaved'); } }, h('style', null, dreamCss),
+        h('h3', null, t('dreamTitle')), h('p', { className: 'hint' }, t('dreamIntro')), error && h('p', { role: 'alert' }, t(error)),
+        form && [
+          h('label', { className: 'dsh-memory-check', key: 'on' }, h('input', { type: 'checkbox', disabled: !!busy, checked: form.enabled, onChange: e => { setForm({ ...form, enabled: e.target.checked }); setNote(''); } }), t('dreamEnable')),
+          h('p', { className: 'hint', key: 'hint' }, t('dreamHint')),
+          h('label', { key: 'h' }, t('dreamHours'), h('input', { type: 'number', min: 6, max: 168, value: form.minHours, onChange: e => setForm({ ...form, minHours: Number(e.target.value) }) })),
+          h('label', { key: 's' }, t('dreamSessions'), h('input', { type: 'number', min: 1, max: 50, value: form.minSessions, onChange: e => setForm({ ...form, minSessions: Number(e.target.value) }) })),
+          h('label', { key: 'c' }, t('dreamCadence'), h('select', { value: form.cadence, onChange: e => setForm({ ...form, cadence: e.target.value }) },
+            [['weekly', 'cadenceWeekly'], ['daily', 'cadenceDaily'], ['off', 'cadenceOff']].map(([value, key]) => h('option', { key, value }, t(key))))),
+          h('label', { className: 'dsh-memory-check', key: 'cp' }, h('input', { type: 'checkbox', checked: confirm.project, onChange: e => setForm({ ...form, confirm: { ...confirm, project: e.target.checked } }) }), t('dreamConfirmProject')),
+          h('label', { className: 'dsh-memory-check', key: 'cs' }, h('input', { type: 'checkbox', checked: confirm.system, onChange: e => setForm({ ...form, confirm: { ...confirm, system: e.target.checked } }) }), t('dreamConfirmSystem')),
+          h('footer', { key: 'f' }, h('button', { type: 'submit', disabled: !!busy || JSON.stringify(form) === JSON.stringify(data.config) }, t('save')), h('span', { role: 'status' }, note))],
+        data?.tasks?.length > 0 && h('section', { key: 'tasks' }, h('h3', null, t('dreamTasks')), h('ul', null, data.tasks.map(x => h('li', { key: x.key },
+          [x.title, t('dreamMemories').replace('{n}', x.active), x.removed ? t('dreamTaskRemoved') : x.status === 'active' ? t('dreamTaskActive') : x.status === 'paused' ? t('dreamTaskPaused') : '',
+            x.next && t('dreamNext').replace('{t}', x.next), x.lastDreamAt ? t('dreamLast').replace('{t}', at(x.lastDreamAt)) : t('dreamNever')].filter(Boolean).join(' · '),
+          ' ',
+          x.managed && !x.removed && x.status && button(t('dreamRunNow'), () => act({ action: 'run', key: x.key }, 'run'), x.key === busy, 'run'),
+          x.removed && button(t('dreamRestore'), () => act({ action: 'restore', key: x.key }, 'restore'), x.key === busy, 'restore'))))),
+        data?.pending?.length > 0 && h('section', { key: 'pending' }, h('h3', null, t('dreamPending')), data.pending.map(list => h('div', { key: list.runId }, h(PendingList, { list, t, busy: !!busy, act: payload => act(payload, 'confirm') })))),
+        data && h('section', { key: 'runs' }, h('h3', null, t('dreamRuns')),
+          data.runs.length === 0 ? h('p', { className: 'hint' }, t('dreamNoRuns')) : h('ul', null, data.runs.map(r => h('li', { key: `${r.key}:${r.runId}` },
+            `${at(r.at)} · ${scopeName(t, r.scope)} · ${triggerName(t, r)} · ${r.status} · ${t('dreamNoticeTitle').replace('{merge}', r.counts.merge).replace('{rewrite}', r.counts.rewrite).replace('{retire}', r.counts.retire)}`,
+            r.summary && h('p', null, r.summary), ' ',
+            open && r.sessionId && button(t('dreamView'), () => open(r.sessionId), false, 'view'),
+            r.undoable && button(t('dreamUndo'), () => act({ action: 'undo', key: r.key, runId: r.runId }, 'undo'), false, 'undo'))))));
+    }
+    /** What a business conversation shows: a list that waits for the owner, and its project's last Dream. */
+    function DreamDock({ sessionId, t, open }) {
+      const [data, setData] = useState(null), [busy, setBusy] = useState(false), [note, setNote] = useState(''), reload = useRef(() => {});
+      useEffect(() => {
+        const url = `/api/auto-memory/dream?sessionId=${encodeURIComponent(sessionId)}`;
+        const base = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
+        let stopped = false, timer, read = null, delay = 60000;
+        async function refresh() {
+          clearTimeout(timer);
+          if (stopped || document.hidden || read) return;
+          const c = new AbortController(); read = c;
+          const timeout = setTimeout(() => c.abort(), 12000);
+          try {
+            const r = await fetch(url, { ...base, method: 'GET', signal: c.signal });
+            if (!r.ok) throw new Error();
+            const d = await r.json();
+            if (!c.signal.aborted && !stopped) { setData(d && typeof d === 'object' ? d : {}); delay = d.pending || d.notice ? 15000 : 60000; }
+          } catch { if (!c.signal.aborted && !stopped) delay = 30000; }
+          finally { clearTimeout(timeout); if (read === c) { read = null; if (!stopped) timer = setTimeout(refresh, delay); } }
+        }
+        reload.current = refresh;
+        void refresh(); document.addEventListener('visibilitychange', refresh);
+        return () => { stopped = true; clearTimeout(timer); read?.abort(); reload.current = () => {}; document.removeEventListener('visibilitychange', refresh); };
+      }, [sessionId]);
+      async function act(payload) {
+        if (busy) return false;
+        setBusy(true);
+        try { await dreamCall(payload); return true; } catch { setNote('dreamActionError'); return false; } finally { setBusy(false); }
+      }
+      const pending = data?.pending, notice = data?.notice;
+      if (!pending && !notice && !note) return null;
+      const done = async payload => { if (await act(payload)) { setData({}); setNote(''); reload.current(); } };
+      return h('section', { className: 'dsh-memory-tasks', 'aria-label': t('dreamTitle') }, h('style', null, taskCss + dreamCss),
+        pending && h('article', { className: 'dsh-memory-dream' }, h(PendingList, { key: pending.runId, list: pending, t, busy, act: done,
+          extra: [h('button', { key: 'later', type: 'button', disabled: busy, onClick: () => done({ action: 'snooze', hours: 24 }) }, t('dreamSnooze')),
+            open && pending.sessionId && h('button', { key: 'view', type: 'button', disabled: busy, onClick: () => open(pending.sessionId) }, t('dreamView'))] })),
+        notice && h('article', { className: 'dsh-memory-dream' }, h('p', null, t('dreamNoticeTitle').replace('{merge}', notice.counts.merge).replace('{rewrite}', notice.counts.rewrite).replace('{retire}', notice.counts.retire)),
+          notice.summary && h('small', null, notice.summary),
+          h('div', { className: 'choices' }, open && notice.sessionId && h('button', { type: 'button', disabled: busy, onClick: () => open(notice.sessionId) }, t('dreamView')),
+            notice.undoable && h('button', { type: 'button', disabled: busy, onClick: () => done({ action: 'undo', key: notice.key, runId: notice.runId }) }, t('dreamUndo')),
+            h('button', { type: 'button', disabled: busy, onClick: () => done({ action: 'ack', key: notice.key, runId: notice.runId }) }, t('dreamGotIt')))),
+        note && h('aside', null, h('p', { role: 'alert' }, t(note)), h('button', { type: 'button', onClick: () => { setNote(''); reload.current(); } }, t('dismiss'))));
+    }
+    function Page({ t, call, open }) {
       const [initial, setInitial] = useState(null), [error, setError] = useState(''), [attempt, setAttempt] = useState(0);
       useEffect(() => {
         const c = new AbortController();
@@ -313,11 +460,11 @@ window.__ModuleLoader__.load({
       return h('section', { className: 'dsh-memory-settings', 'aria-label': t('title') }, h('style', null, css),
         initial && (initial.storage?.ready === false ? h('p', { role: 'alert' }, t(initial.storage.code)) :
           h('p', { role: 'status' }, t(initial.storage?.ready === true ? 'storageReady' : 'storageUnknown'))), h('p', null, t('intro')),
-        initial ? [h(TagSettings, { key: 'TAG', initial: initial.TAG, t, call: callStage }), h(JevSettings, { key: 'JEV', initial: initial.JEV, t, call: callStage })] : error ? h('div', null,
+        initial ? [h(TagSettings, { key: 'TAG', initial: initial.TAG, t, call: callStage }), h(JevSettings, { key: 'JEV', initial: initial.JEV, t, call: callStage }), h(DreamSettings, { key: 'DREAM', t, call: dreamCall, open })] : error ? h('div', null,
           h('p', { role: 'alert' }, t(error)), h('button', { type: 'button', onClick: () => { setError(''); setAttempt(v => v + 1); } }, t('retry'))) : h('p', { role: 'status' }, t('loading')));
     }
     return {
-      inject: ['slots', 'locale', 'inputTriggers'],
+      inject: ['slots', 'locale', 'inputTriggers', 'uiWorkspace'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(id, copy));
         const t = ctx.locale.bind(id);
@@ -331,11 +478,16 @@ window.__ModuleLoader__.load({
             if (position === 'leading' && candidate.name === 'memory') return { text: '@memory ' };
           },
         }));
+        // Opening the dream conversation is navigation only; it fails softly when the service is absent.
+        const open = sessionId => { try { ctx.uiWorkspace?.openSession(sessionId); } catch { /* the notice stays usable */ } };
+        // The Dream dock sits above the task dock of the same input area.
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'auto-memory.dream', order: 59 },
+          ({ sessionId }) => typeof sessionId === 'string' && sessionId ? h(DreamDock, { key: sessionId, sessionId, t, open }) : null));
         // Strict session slots receive binding.sessionId from uiSession's runtime
         // provider (also for embedded sessions); never consult global selection or inbox.
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'auto-memory.tasks', order: 60 },
           ({ sessionId }) => typeof sessionId === 'string' && sessionId ? h(TaskDock, { key: sessionId, sessionId, t }) : null));
-        ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id, order: 67, label: () => t('title'), inject: () => ({ t, call: request }) }, Page));
+        ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id, order: 67, label: () => t('title'), inject: () => ({ t, call: request, open }) }, Page));
       },
     };
   },

@@ -308,3 +308,89 @@ test('an answered question never comes back; its acknowledgement is read-only',a
   cards=[{id:'q',version:3,text:'已新增记忆：x',options:[],remainingMs:8000}];await [...dock.listeners][0]();
   assert.equal(nodes(dock.drawCard(),'p')[0].children[0],'已新增记忆：x');assert.equal(nodes(dock.drawCard(),'button').length,0);
 });
+
+function dreamFixture(fetch) {
+  let module, states, cursor, setup, cleanup, timer = 0, page, opened = [];
+  const listeners = new Set(), timers = new Set(), docks = [];
+  vm.runInNewContext(src, { window: { __ModuleLoader__: { load: m => module = m } }, fetch, AbortController, performance,
+    document: { hidden: false, addEventListener: (_, f) => listeners.add(f), removeEventListener: (_, f) => listeners.delete(f) },
+    setTimeout: (fn, ms) => { const n = ++timer; timers.add(n); return n; }, clearTimeout: n => timers.delete(n) });
+  const react = { createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    useState(initial) { const index = cursor++, local = states; if (!(index in local)) local[index] = initial;
+      return [local[index], value => { local[index] = typeof value === 'function' ? value(local[index]) : value; }]; },
+    useRef(initial) { return react.useState({ current: initial })[0]; }, useEffect(fn) { setup = fn; } };
+  module.factory(() => react).apply({ inputTriggers: { registerSource() {} }, effect: fn => fn(), uiWorkspace: { openSession: id => opened.push(id) },
+    locale: { register() {}, bind: () => key => key }, slots: { inject: (_n, f) => f(), register: (opts, fn) => { if (opts.name === 'settings.section') page = fn; else docks.push([opts.id, fn]); } } });
+  const draw = (fn, props, local) => { states = local; cursor = 0; return fn(props); };
+  assert.deepEqual(docks.map(d => d[0]), ['auto-memory.dream', 'auto-memory.tasks'], 'the Dream dock registers before the task dock');
+  const dock = docks[0][1], state = [];
+  // The slot registers a wrapper that renders the DreamDock element; the dock owns the effects.
+  const mounted = draw(dock, { sessionId: 'embed:B' }, state); draw(mounted.type, mounted.props, state); cleanup = setup();
+  return { draw, mounted, state, page, opened, listeners, timers, take: () => setup, close: () => cleanup() };
+}
+const dockPayload = { pending: { runId: 'd_0123456789abcdef', scope: 'system', key: 'system', sessionId: 'session-dream', expiresAt: '2026-12-17', summary: 's', items: [
+  { index: 0, op: 'merge', before: ['A.', 'B.'], text: 'A and B.', reason: '' }, { index: 1, op: 'retire', before: ['C.'], text: '', reason: 'stale' }] } };
+test('the Dream dock lists what waits for the owner, posts the picked decision outside chat, and opens the dream conversation', async () => {
+  const requests = []; let payload = dockPayload;
+  const f = dreamFixture(async (url, opts) => { requests.push([url, opts]); return { ok: true, status: 200, json: async () => (opts.method === 'POST' ? { ok: true } : payload) }; });
+  await flush();
+  const section = () => f.draw(f.mounted.type, f.mounted.props, f.state);
+  assert.equal(requests[0][0], '/api/auto-memory/dream?sessionId=embed%3AB'); assert.equal(requests[0][1].credentials, 'same-origin');
+  const listElement = () => nodes(section(), 'article')[0].children.find(c => typeof c?.type === 'function');
+  const listTree = () => { const local = []; return { local, tree: f.draw(listElement().type, listElement().props, local) }; };
+  let { tree, local } = listTree();
+  assert.equal(nodes(tree, 'strong')[0].children.join(''), 'dreamPendingTitle');
+  assert.equal(nodes(tree, 'span')[1].children.join(''), 'dreamRetire：C.（reasonStale）');
+  nodes(tree, 'input')[1].props.onChange();
+  tree = f.draw(listElement().type, listElement().props, local);
+  const apply = nodes(tree, 'button').find(b => b.children.includes('dreamApply'));
+  assert.equal(nodes(tree, 'button').length, 4, 'apply, discard, later and open');
+  const posting = apply.props.onClick(); const busyTree = listTree().tree;
+  assert.ok(nodes(busyTree, 'button').every(b => b.props.disabled === true));
+  await posting;
+  assert.equal(requests[1][0], '/api/auto-memory/dream'); assert.equal(requests[1][1].headers['X-Auto-Memory-Dream'], '1');
+  assert.deepEqual(JSON.parse(requests[1][1].body), { action: 'confirm', key: 'system', runId: 'd_0123456789abcdef', accept: [0], decline: [1] });
+  payload = { notice: { key: 'k', runId: 'd_000000000000000001', sessionId: 'session-dream', summary: 'Summary', counts: { merge: 1, rewrite: 0, retire: 2, promote: 0 }, undoable: true } };
+  [...f.listeners][0](); await flush();
+  const notice = () => nodes(section(), 'article')[0];
+  assert.equal(nodes(notice(), 'p')[0].children.join(''), 'dreamNoticeTitle'); assert.equal(nodes(notice(), 'small')[0].children[0], 'Summary');
+  nodes(notice(), 'button').find(b => b.children.includes('dreamView')).props.onClick(); assert.deepEqual(f.opened, ['session-dream']);
+  const ack = nodes(notice(), 'button').find(b => b.children.includes('dreamGotIt')).props.onClick(); await ack;
+  const posts = () => requests.filter(r => r[1].method === 'POST');
+  assert.deepEqual(JSON.parse(posts().at(-1)[1].body), { action: 'ack', key: 'k', runId: 'd_000000000000000001' });
+  assert.equal(requests.at(-1)[1].method, 'GET', 'the dock re-reads after the decision');
+  await flush(); f.close(); await flush(); assert.equal(f.listeners.size, 0); assert.equal(f.timers.size, 0);
+});
+
+test('settings page carries the Dream block: its form saves flat switches, and history and waiting lists act host-side', async () => {
+  const posts = [];
+  const snapshot2 = { config: { enabled: false, minHours: 24, minSessions: 5, cadence: 'weekly', confirm: { project: false, system: true } },
+    tasks: [{ key: 'k', scope: 'project', title: 'T', managed: true, removed: false, status: 'active', next: '周日 04:00', active: 3, lastDreamAt: null }],
+    pending: [{ runId: 'd_000000000000000002', scope: 'system', key: 'system', items: [{ index: 0, op: 'rewrite', before: ['Yesterday.'], text: 'On 2026-12-05.', reason: 'absolute-date' }] }],
+    runs: [{ key: 'k', runId: 'd_000000000000000003', scope: 'project', status: 'committed', trigger: 'event', at: 1796900000000, summary: 'Summary', sessionId: 'session-dream', counts: { merge: 1, rewrite: 0, retire: 0, promote: 0 }, undoable: true }] };
+  const f = dreamFixture(async (url, opts) => { if (opts.method === 'POST') { posts.push(JSON.parse(opts.body)); return { ok: true, status: 200, json: async () => ({ ok: true }) }; } return { ok: true, status: 200, json: async () => snapshot2 }; });
+  const pageState = [];
+  const find = (tree, pred) => (pred(tree) ? tree : (tree?.children ?? []).map(c => find(c, pred)).find(Boolean));
+  const dream = () => find(f.draw(f.page, { t: k => k, call: async () => snapshot, open: id => f.opened.push(id) }, pageState), n => typeof n?.type === 'function' && n.type.name === 'DreamSettings');
+  f.draw(f.page, { t: k => k, call: async () => snapshot, open: id => f.opened.push(id) }, pageState); const pageCleanup = f.take()(); await flush();
+  const dreamState = [], block = () => f.draw(dream().type, dream().props, dreamState);
+  block(); f.take()(); await flush();
+  assert.equal(nodes(block(), 'input')[0].props.checked, false, 'auto-dream is off until the owner turns it on');
+  nodes(block(), 'input')[0].props.onChange({ target: { checked: true } });
+  nodes(block(), 'input').find(i => i.props.type === 'number').props.onChange({ target: { value: '12' } });
+  const switches = () => nodes(block(), 'input').filter(i => i.props.type === 'checkbox');
+  assert.deepEqual(switches().map(i => i.props.checked), [true, false, true], 'both scope switches read "wait for my confirmation"; system waits by default');
+  switches()[2].props.onChange({ target: { checked: false } });
+  const saving = block().props.onSubmit({ preventDefault() {} }); const locked = block();
+  assert.equal(nodes(locked, 'button').find(b => b.props.type === 'submit').props.disabled, true); await saving;
+  assert.deepEqual(posts[0], { action: 'config', enabled: true, minHours: 12, minSessions: 5, cadence: 'weekly', confirmProject: false, confirmSystem: false });
+  assert.equal(nodes(block(), 'span').find(n => n.props.role === 'status').children[0], 'dreamSaved');
+  assert.ok(nodes(block(), 'li').some(li => li.children.join('').includes('T')));
+  const undo = nodes(block(), 'button').find(b => b.children.includes('dreamUndo')); await undo.props.onClick();
+  assert.deepEqual(posts.at(-1), { action: 'undo', key: 'k', runId: 'd_000000000000000003' });
+  const listElement = () => { const el = nodes(block(), 'div').flatMap(d => d.children).find(c => typeof c?.type === 'function' && c.props.list); return el; };
+  const local = []; const list = f.draw(listElement().type, listElement().props, local);
+  await nodes(list, 'button').find(b => b.children.includes('dreamApply')).props.onClick();
+  assert.deepEqual(posts.at(-1), { action: 'confirm', key: 'system', runId: 'd_000000000000000002', accept: [0], decline: [] });
+  pageCleanup();
+});

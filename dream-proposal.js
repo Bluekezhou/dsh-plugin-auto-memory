@@ -1,0 +1,124 @@
+import { isSafe } from './engine.js';
+import { normalize } from './curated-store.js';
+import { LIMITS, noteIssue, validTags } from './proposal.js';
+import { fingerprint } from './dream-store.js';
+
+export const DREAM_LIMITS = Object.freeze({ operations: 12, mergeMin: 2, mergeMax: 6, summaryMax: 400, rejections: 3 });
+export const dreamLimitsText = `operations: at most ${DREAM_LIMITS.operations}; every memory id may be a target of only one operation and a memory named in "by" may not be a target; ` +
+  `merge: ${DREAM_LIMITS.mergeMin}-${DREAM_LIMITS.mergeMax} writable model summaries; rewrite: one writable model summary; retire: one writable memory; ` +
+  `promote: suggest a system-wide memory (always waits for the user's confirmation); ` +
+  `text: one note of ${LIMITS.textMin}-${LIMITS.textMax} characters describing the rule in words, no runnable commands, credentials or private-file references; ` +
+  `tags: ${LIMITS.tagsMin}-${LIMITS.tagsMax}, each 1-${LIMITS.tagMax} characters; sources: ${LIMITS.sourcesMin}-${LIMITS.sourcesMax} picks {note, quote} where quote is a quote id (q1, q2, ...) that read_memory showed for that note; summary: 1-${DREAM_LIMITS.summaryMax} characters.`;
+
+const REASONS = { rewrite: ['absolute-date', 'tighten', 'retag'], retire: ['duplicate', 'superseded', 'stale'] };
+const datePattern = /(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{4}\/\d{1,2}\/\d{1,2})/u;
+const hints = {
+  shape: 'pass {summary, operations}; each operation is {op, targets, text?, tags?, sources?, reason?, by?} with targets a list of memory ids from dream_status',
+  summary: `summary must be 1-${DREAM_LIMITS.summaryMax} plain characters`,
+  'too-many': `submit at most ${DREAM_LIMITS.operations} operations; keep the most valuable ones`,
+  op: 'op must be merge, rewrite, retire or promote',
+  unknown: 'every target and "by" must be an id listed by dream_status',
+  'read-only': 'memories marked readonly may only be named in "by" (or as promote targets in a system Dream); they cannot be changed here',
+  'targets-count': 'merge needs 2-6 targets; rewrite and retire need exactly one',
+  'target-twice': 'a memory may be a target of only one operation; drop or combine the duplicates',
+  'by-targeted': 'a memory named in "by" must stay active, so it cannot also be a target',
+  'original': 'a verbatim user note (kind original) may only be retired as a duplicate of another memory',
+  'note-text': 'text must be one concise note of 4-480 characters in words, without commands, credentials or private-file references',
+  'note-tags': `tags must be ${LIMITS.tagsMin}-${LIMITS.tagsMax} short labels of at most ${LIMITS.tagMax} characters`,
+  sources: `cite ${LIMITS.sourcesMin}-${LIMITS.sourcesMax} sources as {note, quote}, where note is one of this operation's targets and quote an id such as q1 shown by read_memory for it`,
+  'sources-spread': 'a merge must cite quotes from at least two of its targets',
+  unread: 'call read_memory for every target before citing its quotes',
+  reason: 'rewrite reason must be absolute-date, tighten or retag; retire reason must be duplicate, superseded or stale',
+  'by-required': 'retire as duplicate or superseded must name the covering memory in "by"',
+  'by-order': 'superseded needs a "by" memory recorded later than the target, with both dates known',
+  'no-change': 'a rewrite must change the text or the tags',
+  'date-missing': 'an absolute-date rewrite must contain an explicit date such as 2026-12-08, and its target must have a known recorded date',
+  'duplicates-active': 'the new text equals another active memory; retire this one as its duplicate instead',
+  resurrects: 'the new text equals a memory that was retired before; do not bring it back',
+  'promote-targets': 'promote in a project Dream takes 1-6 writable summaries; in a system Dream it takes readonly project memories from at least two projects',
+};
+export const dreamHint = check => hints[check] ?? 'the operations do not match the required format';
+
+const reject = (check, index) => ({ ok: false, check, ...(index !== undefined && { index }) });
+const fields = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every(k => allowed.includes(k));
+
+/**
+ * Validate one dream_apply call against the run's snapshot.
+ * ctx.notes: Map id -> {id, version, kind:'curated'|'original', text, tags, recordedAt, sources, writable, project?}
+ * ctx.opened: ids read with read_memory; ctx.retired: normalized retired texts; ctx.suppressed: fingerprints.
+ */
+export function validateDream(args, ctx) {
+  const { scope, notes, opened = new Set(), retired = new Set(), suppressed = new Set() } = ctx;
+  if (!fields(args, ['summary', 'operations']) || !Array.isArray(args.operations)) return reject('shape');
+  const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
+  if (!summary || summary.length > DREAM_LIMITS.summaryMax || !isSafe(summary)) return reject('summary');
+  if (args.operations.length > DREAM_LIMITS.operations) return reject('too-many');
+  const targeted = new Set(), named = new Set(), out = [], dropped = [];
+  for (const [index, raw] of args.operations.entries()) {
+    if (!fields(raw, ['op', 'targets', 'text', 'tags', 'sources', 'reason', 'by']) || !Array.isArray(raw.targets) || !raw.targets.every(t => typeof t === 'string')) return reject('shape', index);
+    const a = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== null && v !== undefined));
+    if (!['merge', 'rewrite', 'retire', 'promote'].includes(a.op)) return reject('op', index);
+    const targets = a.targets.map(id => notes.get(id));
+    if (targets.some(t => !t)) return reject('unknown', index);
+    if (new Set(a.targets).size !== a.targets.length) return reject('target-twice', index);
+    const systemPromote = a.op === 'promote' && scope === 'system';
+    if (systemPromote) {
+      if (targets.length < 2 || targets.length > DREAM_LIMITS.mergeMax || targets.some(t => t.writable || t.kind !== 'curated' || t.project === undefined) ||
+          new Set(targets.map(t => t.project)).size < 2) return reject('promote-targets', index);
+    } else {
+      if (targets.some(t => !t.writable)) return reject('read-only', index);
+      const [min, max] = { merge: [2, 6], rewrite: [1, 1], retire: [1, 1], promote: [1, 6] }[a.op];
+      if (targets.length < min || targets.length > max) return reject(a.op === 'promote' ? 'promote-targets' : 'targets-count', index);
+    }
+    for (const id of a.targets) { if (targeted.has(id)) return reject('target-twice', index); if (named.has(id)) return reject('by-targeted', index); }
+    if (targets.some(t => t.kind === 'original') && !(a.op === 'retire' && a.reason === 'duplicate')) return reject('original', index);
+    const op = { op: a.op, targets: targets.map(t => ({ id: t.id, version: t.version, text: t.text, ...(t.project !== undefined && { project: t.project, key: t.key, ref: t.ref }) })) };
+    if (a.op === 'retire') {
+      if (!REASONS.retire.includes(a.reason)) return reject('reason', index);
+      op.reason = a.reason;
+      if (a.reason !== 'stale') {
+        const by = typeof a.by === 'string' ? notes.get(a.by) : undefined;
+        if (!by || a.targets.includes(a.by)) return reject('by-required', index);
+        if (targeted.has(a.by)) return reject('by-targeted', index);
+        if (a.reason === 'superseded' && !(by.recordedAt && targets[0].recordedAt && by.recordedAt > targets[0].recordedAt)) return reject('by-order', index);
+        op.by = a.by; named.add(a.by);
+      }
+    } else {
+      const issue = noteIssue(a.text);
+      if (issue) return reject('note-text', index);
+      if (!validTags(a.tags)) return reject('note-tags', index);
+      op.text = a.text; op.tags = [...new Set(a.tags)];
+      const key = normalize(a.text);
+      if (a.op === 'rewrite') {
+        if (!REASONS.rewrite.includes(a.reason)) return reject('reason', index);
+        const t = targets[0];
+        if (normalize(t.text) === key && JSON.stringify([...t.tags].sort()) === JSON.stringify([...op.tags].sort())) return reject('no-change', index);
+        if (a.reason === 'absolute-date' && (!datePattern.test(a.text) || !t.recordedAt)) return reject('date-missing', index);
+        op.reason = a.reason;
+      } else {
+        // merge / promote: cite the targets' own verified quotes.
+        if (!Array.isArray(a.sources) || a.sources.length < LIMITS.sourcesMin) return reject('sources', index);
+        const quotes = [];
+        for (const s of a.sources.slice(0, LIMITS.sourcesMax)) {
+          if (!fields(s, ['note', 'quote']) || !a.targets.includes(s.note) || typeof s.quote !== 'string' || !/^q[1-9]\d?$/u.test(s.quote)) return reject('sources', index);
+          if (!opened.has(s.note)) return reject('unread', index);
+          const n = Number(s.quote.slice(1)) - 1;
+          if (!notes.get(s.note).sources[n]) return reject('sources', index);
+          if (!quotes.some(q => q.note === s.note && q.index === n)) quotes.push({ note: s.note, index: n });
+        }
+        if (a.op === 'merge' && new Set(quotes.map(q => q.note)).size < Math.min(2, targets.filter(t => t.sources.length).length)) return reject('sources-spread', index);
+        op.quotes = quotes;
+      }
+      // The new text may not equal another live memory in the partition it lands in, nor a retired one.
+      const landing = a.op === 'promote' ? [...notes.values()].filter(n => n.system) : [...notes.values()].filter(n => n.writable);
+      if (landing.some(n => !a.targets.includes(n.id) && normalize(n.text) === key)) return reject('duplicates-active', index);
+      if (a.op !== 'promote' && retired.has(key)) return reject('resurrects', index);
+    }
+    a.targets.forEach(id => targeted.add(id));
+    op.pending = a.op === 'promote';
+    op.fingerprint = fingerprint(op);
+    if (suppressed.has(op.fingerprint)) { dropped.push({ ...op, state: 'dropped', reason: 'declined-before' }); continue; }
+    out.push(op);
+  }
+  return { ok: true, value: { summary, operations: out, dropped } };
+}

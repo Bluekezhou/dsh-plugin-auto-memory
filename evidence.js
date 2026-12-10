@@ -3,6 +3,7 @@ import { constants as C, closeSync, fstatSync, openSync, readSync } from 'node:f
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { isSafe } from './engine.js';
+import { isDreamSession } from './scopes.js';
 
 const WINDOW = 96, MAX_ITEM = 4096, MAX_TOTAL = 24 * 1024, MAX_ITEMS = 24, MAX_FILES = 4;
 // Metadata shown to the model before a read: only fixed vocabulary, no snippets.
@@ -11,7 +12,7 @@ const sha = text => createHash('sha256').update(text).digest('hex');
 const idOK = id => typeof id === 'string' && /^[\w.-]{1,128}$/u.test(id);
 const privateLabel = /private|sensitive|confidential|personal|do not (?:share|store|remember)|私密|隐私|保密|机密|敏感|不要(?:保存|记住)|\.env\b|\.ssh\b/iu;
 const safe = s => isSafe(s) && !privateLabel.test(s.normalize('NFKC'));
-const main = s => s?.header && s.header.origin === undefined && (s.header.delegationDepth ?? 0) === 0 &&
+const main = s => s?.header && s.header.origin === undefined && !isDreamSession(s) && (s.header.delegationDepth ?? 0) === 0 &&
   idOK(s.id ?? s.header.id) && typeof s.header.cwd === 'string' && isAbsolute(s.header.cwd);
 const owned = (s, e) => Number.isSafeInteger(e?.seq) && e.seq >= 0 && s.isOwnSeq?.(e.seq) === true;
 

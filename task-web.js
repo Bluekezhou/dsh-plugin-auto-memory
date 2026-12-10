@@ -1,20 +1,20 @@
 const path = '/api/auto-memory/tasks';
 const maxBody = 16 * 1024;
 const validId = s => typeof s === 'string' && s.length > 0 && s.length <= 256 && !/[\s\x00-\x1f\x7f]/u.test(s);
-class HttpError extends Error { constructor(status) { super(); this.status = status; } }
-function reply(res, status, data) {
+export class HttpError extends Error { constructor(status) { super(); this.status = status; } }
+export function reply(res, status, data) {
   if (res.destroyed || res.writableEnded) return;
   res.writeHead(status, { 'cache-control': 'no-store', 'content-type': 'application/json; charset=utf-8',
     'x-content-type-options': 'nosniff', ...(status === 405 && { allow: 'GET, POST' }), ...(status === 413 && { connection: 'close' }) });
   res.end(data === undefined ? undefined : JSON.stringify(data));
 }
-function checkWrite(h) {
+export function checkWrite(h, header = 'x-auto-memory-task') {
   // Connection admission validates the Host. Also require a matching browser Origin
   // and a non-simple custom header; fetch metadata is absent on some LAN HTTP clients.
   let same = false;
   try { const u = new URL(h.origin); same = ['https:', 'http:'].includes(u.protocol) && u.origin === h.origin &&
     new URL(`${u.protocol}//${h.host}`).origin === u.origin; } catch { /* reject */ }
-  if (!same || h['x-auto-memory-task'] !== '1' || (h['sec-fetch-site'] !== undefined && h['sec-fetch-site'] !== 'same-origin')) throw new HttpError(403);
+  if (!same || h[header] !== '1' || (h['sec-fetch-site'] !== undefined && h['sec-fetch-site'] !== 'same-origin')) throw new HttpError(403);
   if (h['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') throw new HttpError(415);
 }
 async function readAction(req) {

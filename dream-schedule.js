@@ -1,0 +1,167 @@
+import { DREAM_PRESET, isDreamSession, projectKey, scopeKeys } from './scopes.js';
+import { KEY_PATTERN } from './dream-settings.js';
+import { readState } from './dream-store.js';
+
+// Event-driven Dreams: a finished turn in a business session asks, per partition,
+// whether a Dream is due. The scheduled task only delivers the wake-up.
+const SCAN_MS = 10 * 60_000, LIST_MS = 10 * 60_000, RECONCILE_MS = 10 * 60_000, MIN_ACTIVE = 2;
+const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
+export const reminderFor = scope => `执行一次记忆整理（Dream）。范围：${scope}。`;
+/** The fallback rule of a managed task; 'off' and 'weekly' share it, an off fallback leaves the task paused. */
+export function timingOf(cadence) {
+  const time = '04:00:00', time_zone = zone();
+  return cadence === 'daily' ? { kind: 'daily', daily: { time, time_zone } } : { kind: 'weekly', weekly: { weekdays: [7], time, time_zone } };
+}
+
+/** Whether an event may start a Dream for one partition now. */
+export function triggerGate({ state, sessions, config, now }) {
+  if (config.enabled !== true) return { ok: false, reason: 'disabled' };
+  if (state.active < MIN_ACTIVE) return { ok: false, reason: 'too-few' };
+  if (state.leaseOwner && state.leaseUntil > now) return { ok: false, reason: 'lease' };
+  if (state.retryAfter && state.retryAfter > now) return { ok: false, reason: 'retry-later' };
+  if (state.lastDreamAt !== null) {
+    if (now - state.lastDreamAt < config.minHours * 3600_000) return { ok: false, reason: 'too-soon' };
+    if (!(state.changesSince > 0) && state.lastStatus !== 'failed') return { ok: false, reason: 'no-change' };
+  }
+  if (sessions < config.minSessions) return { ok: false, reason: 'few-sessions' };
+  return { ok: true };
+}
+
+export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyConfig, now = Date.now, log = line => console.info(line) }) {
+  const scanned = new Map();
+  let listed, reconciledAt = 0, running = null;
+  const journal = record => { try { log('[memory-dream] ' + JSON.stringify(record)); } catch { /* observational */ } };
+
+  const workspaces = () => {
+    try {
+      return (ctx.get?.('workspaceRegistry')?.list?.() ?? []).map(w => ({ cwd: w.path, title: String(w.title ?? ''), key: projectKey(w.path) })).filter(w => w.key);
+    } catch { return []; }
+  };
+  const activeOf = key => (store(key, false, db => readState(db)) ?? { active: 0 }).active;
+  const archived = () => new Set(ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? []);
+
+  /** Partitions with enough memories to be worth a Dream. */
+  function partitions() {
+    const stored = new Set(listKeys?.() ?? []);
+    return [{ key: 'system', scope: 'system', title: '系统' }, ...workspaces().filter(w => stored.has(w.key)).map(w => ({ key: w.key, scope: 'project', title: w.title, cwd: w.cwd }))]
+      .filter(p => activeOf(p.key) >= MIN_ACTIVE);
+  }
+
+  // Top-level sessions and their creation time, read at most every ten minutes.
+  async function sessions() {
+    if (listed && now() - listed.at < LIST_MS) return listed.rows;
+    const persistence = ctx.get?.('sessionPersistence');
+    if (typeof persistence?.list !== 'function') return null;
+    const rows = [];
+    for (const snapshot of await persistence.list()) {
+      const h = snapshot?.header;
+      if (h && Number.isSafeInteger(h.createdAt)) rows.push({ id: h.id, createdAt: h.createdAt, cwd: h.cwd, origin: h.origin, depth: h.delegationDepth ?? 0, preset: h.agentPreset });
+    }
+    listed = { at: now(), rows };
+    return rows;
+  }
+  // Business sessions created since a moment: top-level, not archived, not a Dream's own.
+  const countNew = (rows, since, key, gone) => rows.filter(r => r.origin === undefined && r.depth === 0 && r.preset !== DREAM_PRESET &&
+    !gone.has(r.id) && r.createdAt > since && (!key || projectKey(r.cwd) === key)).length;
+
+  async function create(schedule, config, p) {
+    const timing = timingOf(config.cadence);
+    const task = await schedule.create({ title: `整理记忆 · ${p.title}`, prompt: reminderFor(p.scope), timing,
+      target: { kind: 'new_once', create: { ...(p.cwd && { cwd: p.cwd }), agentPreset: DREAM_PRESET } } });
+    // Without the fallback, or with auto-dream off, the task only serves event-driven and manual runs.
+    if (!(config.enabled && config.cadence !== 'off')) {
+      try { await schedule.edit({ id: task.id, action: 'update', patch: { active: false } }); }
+      catch { journal({ outcome: 'task-pause-failed', scope: p.scope }); }
+    }
+    journal({ outcome: 'task-created', scope: p.scope });
+    return { id: task.id, scope: p.scope, title: `整理记忆 · ${p.title}`, ...(p.cwd && { cwd: p.cwd }) };
+  }
+
+  // Keep one task per partition, in line with the settings. Overlapping calls share one run.
+  function reconcile() {
+    return (running ??= (async () => {
+      try {
+        const schedule = ctx.get?.('schedule');
+        if (typeof schedule?.create !== 'function') return { unavailable: true };
+        const live = new Map((await schedule.list({ limit: 500 })).items.map(t => [t.id, t]));
+        let { config, tasks } = await readConfig();
+        // A task deleted on the Automation page stays deleted until it is restored in the settings.
+        const gone = Object.entries(tasks).filter(([, t]) => !t.removed && !live.has(t.id)).map(([key]) => key);
+        if (gone.length) {
+          await modifyConfig(cur => ({ ...cur, tasks: { ...cur.tasks, ...Object.fromEntries(gone.map(k => [k, { ...cur.tasks[k], removed: true }])) } }));
+          ({ config, tasks } = await readConfig());
+        }
+        const created = {}, active = config.enabled && config.cadence !== 'off', timing = timingOf(config.cadence);
+        for (const p of partitions()) {
+          const t = tasks[p.key];
+          if (!t) { created[p.key] = await create(schedule, config, p); continue; }
+          if (t.removed) continue;
+          const item = live.get(t.id);
+          if (!item) continue;
+          if ((item.status === 'active') !== active) await schedule.edit({ id: t.id, action: 'update', patch: { active } });
+          if (item.kind !== timing.kind) await schedule.edit({ id: t.id, action: 'update', patch: { timing } });
+        }
+        if (Object.keys(created).length) await modifyConfig(cur => ({ ...cur, tasks: { ...cur.tasks, ...created } }));
+        reconciledAt = now();
+        return { created: Object.keys(created).length };
+      } catch (error) {
+        journal({ outcome: 'reconcile-failed' });
+        return { failed: true };
+      } finally { running = null; }
+    })());
+  }
+
+  /** Deliver the wake-up now; the session's own light gate decides whether a model is spent. */
+  async function manualRun(key) {
+    const schedule = ctx.get?.('schedule'), task = (await readConfig()).tasks[key];
+    if (!schedule || !task || task.removed) return 'no-task';
+    const result = await schedule.run({ id: task.id });
+    return result?.code ?? 'started';
+  }
+
+  async function maybeTrigger(session) {
+    try {
+      const keys = scopeKeys(session);
+      if (!keys?.project || isDreamSession(session)) return;
+      const { config } = await readConfig();
+      if (config.enabled !== true) return;
+      if (now() - reconciledAt > RECONCILE_MS) await reconcile();
+      const rows = await sessions();
+      if (!rows) return;
+      const gone = archived();
+      for (const [scope, key] of [['project', keys.project], ['system', 'system']]) {
+        if (now() - (scanned.get(key) ?? 0) < SCAN_MS) continue;
+        scanned.set(key, now());
+        const state = store(key, false, db => readState(db));
+        if (!state) continue;
+        const since = state.lastDreamAt ?? 0, fresh = countNew(rows, since, scope === 'project' ? key : undefined, gone);
+        const gate = triggerGate({ state, sessions: fresh, config, now: now() });
+        journal({ outcome: gate.ok ? 'triggered' : 'not-due', trigger: 'event', scope, sessions: fresh, hours: since ? Math.floor((now() - since) / 3600_000) : null, ...(gate.ok ? {} : { gate: gate.reason }) });
+        if (gate.ok) await manualRun(key);
+      }
+    } catch { journal({ outcome: 'trigger-failed' }); }
+  }
+
+  // A removed task gets a new one on the next reconciliation.
+  async function restore(key) {
+    if (typeof key !== 'string' || !KEY_PATTERN.test(key)) return false;
+    await modifyConfig(cur => { const tasks = { ...cur.tasks }; delete tasks[key]; return { ...cur, tasks }; });
+    await reconcile();
+    return true;
+  }
+
+  // Reconcile now: after a settings save, or when a run is requested from the settings.
+  const force = () => { reconciledAt = 0; listed = null; return reconcile(); };
+  return { reconcile: force, maybeTrigger, manualRun, restore, partitions, registry: async () => (await readConfig()).tasks };
+}
+
+/** A finished turn in a business session is when a Dream may start; a Dream's own session never starts one. */
+export function installDreamScheduler(ctx, options) {
+  const scheduler = createDreamScheduler(ctx, options);
+  ctx.on('session/event', (session, event) => {
+    if (event?.type !== 'turn/end' || event.data?.reason?.kind !== 'completed') return;
+    if (isDreamSession(session) || !scopeKeys(session)?.project) return;
+    void scheduler.maybeTrigger(session);
+  }, { global: true });
+  return scheduler;
+}

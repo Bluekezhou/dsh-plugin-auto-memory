@@ -1,7 +1,8 @@
 import { isAbsolute } from 'node:path';
 import { isSafe } from './engine.js';
+import { isDreamSession } from './scopes.js';
 
-const main = s => s?.header?.origin === undefined && (s?.header?.delegationDepth ?? 0) === 0 &&
+const main = s => s?.header?.origin === undefined && !isDreamSession(s) && (s?.header?.delegationDepth ?? 0) === 0 &&
   typeof s?.header?.cwd === 'string' && isAbsolute(s.header.cwd);
 const safe = s => isSafe(s) && !/私密|隐私|保密|机密|敏感|\b(?:private|sensitive|confidential)\b/iu.test(s.normalize('NFKC'));
 const normalize = s => s.normalize('NFKC').trim().replace(/\s+/gu, ' ');

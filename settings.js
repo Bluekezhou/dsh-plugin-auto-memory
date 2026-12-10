@@ -1,7 +1,8 @@
 import { createProbe } from './probe.js';
+import { readDream } from './dream-settings.js';
 
 // One atomic Host-only record binds each secret to its exact provider URL.
-const RECORD = 'dsh-plugin-auto-memory/model-settings';
+export const RECORD = 'dsh-plugin-auto-memory/model-settings';
 const PATH = '/api/auto-memory/settings';
 const MAX_BODY = 16 * 1024;
 const defaults = {
@@ -160,4 +161,25 @@ export function installSettings(ctx, getHealth) {
       }
     } }), 'auto-memory: owner settings route');
   });
+}
+
+// Dream settings live in the same owner-only record as the model stages, so a
+// write to one never drops the other. The callback returns the next settings and
+// task registry together; its result is what was stored.
+export async function readDreamSettings(ctx) {
+  const store = ctx.get?.('credentials');
+  if (!store) throw new Error('Model settings unavailable');
+  return readDream(await store.readRecord(RECORD));
+}
+export async function modifyDreamSettings(ctx, change) {
+  const store = ctx.get?.('credentials');
+  if (!store) throw new Error('Model settings unavailable');
+  const record = await store.modifyRecord(RECORD, async current => {
+    if (current != null && (current.kind !== 'grant' || current.payload?.version !== 1)) throw new Error('Unknown model settings format');
+    const payload = { ...current?.payload, version: 1 };
+    const next = await change(readDream({ payload }));
+    payload.DREAM = { ...next.config, tasks: next.tasks };
+    return { kind: 'grant', payload };
+  });
+  return readDream(record);
 }

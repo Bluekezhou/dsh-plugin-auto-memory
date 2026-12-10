@@ -9,7 +9,8 @@ const actionV1 = { minimum: { maintain: .8, forget: .88, lookup: .72, none: .7 }
 const scopeV2 = { minimum: { session:.75, project:.75, system:.90, unspecified:.75 },
   margin: { session:.15, project:.15, system:.20, unspecified:.15 }, systemConcern: .60 };
 const policies = { 'intent-v1': {action:actionV1}, 'intent-v2': {action:actionV1, scope:scopeV2} };
-const MAX_LINE = 8192, MAX_ROOTS = 8192;
+const MAX_LINE = 8192, MAX_ROOTS = 8192, DREAM_PREFIX = '[memory-dream] ';
+const DREAM_TOTALS = ['applied', 'pending', 'dropped', 'rejections', 'undone', 'kept', 'accepted', 'declined'];
 const inc = (obj, key, n = 1) => { obj[key] = (obj[key] || 0) + n; };
 const obj = () => Object.create(null);
 const fraction = (n, d) => d ? n / d : null;
@@ -54,9 +55,23 @@ export async function intentReport(input) {
     scoreBins: 'index 0..9: [0,.1), ... [.9,1]',
     addressed: { classified: 0, byAction: obj(), byReason: obj(), operationHistogram: Object.fromEntries(OPERATION_KEYS.map(k => [k, Array(10).fill(0)])) },
     assentHistogram: Object.fromEntries(ASSENT_KEYS.map(k => [k, Array(10).fill(0)])),
-    byExtractionCheck: obj(), byMaintainCode: obj(), byJevFailure: obj(), byJevHttpStatus: obj(), candidates: obj(), latency: obj(), feedback: null };
+    byExtractionCheck: obj(), byMaintainCode: obj(), byJevFailure: obj(), byJevHttpStatus: obj(), candidates: obj(), latency: obj(), feedback: null,
+    dream: { records: 0, byOutcome: obj(), byGate: obj(), byTrigger: obj(), byScope: obj(), byChannel: obj(), operations: obj(), totals: obj() } };
   const latency = new Map(), roots = new Map(); let untrackedEvents = 0;
+  // [memory-dream] lines are counted on their own: only short labels and small integers are kept.
+  function dream(line, at) {
+    let d;
+    try { d = JSON.parse(line.slice(at + DREAM_PREFIX.length)); } catch { return; }
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return;
+    const s = stats.dream, word = v => (typeof v === 'string' && /^[\w-]{1,40}$/u.test(v) ? v : null), small = v => Number.isSafeInteger(v) && v >= 0 && v <= 1000;
+    s.records++;
+    for (const [field, key] of [['outcome', 'byOutcome'], ['gate', 'byGate'], ['trigger', 'byTrigger'], ['scope', 'byScope'], ['channel', 'byChannel']]) if (word(d[field])) inc(s[key], word(d[field]));
+    for (const [k, v] of Object.entries(d.ops ?? {})) if (word(k) && small(v)) inc(s.operations, k, v);
+    for (const k of DREAM_TOTALS) if (small(d[k])) s.totals[k] = (s.totals[k] ?? 0) + d[k];
+    if (small(d.elapsedMs)) { if (!latency.has('dream')) latency.set('dream', new Float64Array(latencyBins.length)); latency.get('dream')[latencyBucket(d.elapsedMs)]++; }
+  }
   function consume(line) {
+    const dreamAt = line.indexOf(DREAM_PREFIX); if (dreamAt >= 0) { dream(line, dreamAt); return; }
     const at = line.indexOf(PREFIX); if (at < 0) return;
     // Accept the bare journal MESSAGE or a short log-level/plugin header, never a quoted
     // chat transcript containing a lookalike marker. This is input validation, not signing.
