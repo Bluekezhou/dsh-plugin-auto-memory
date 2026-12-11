@@ -5,12 +5,27 @@ import { readState } from './dream-store.js';
 // Event-driven Dreams: a finished turn in a business session asks, per partition,
 // whether a Dream is due. The scheduled task only delivers the wake-up.
 const SCAN_MS = 10 * 60_000, LIST_MS = 10 * 60_000, RECONCILE_MS = 10 * 60_000, MIN_ACTIVE = 2;
+// How long an automatic trigger waits after a wake-up that left no trace in its partition.
+const HOLD_MS = 60 * 60_000;
 const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
 export const reminderFor = scope => `执行一次记忆整理（Dream）。范围：${scope}。`;
 /** The fallback rule of a managed task; 'off' and 'weekly' share it, an off fallback leaves the task paused. */
 export function timingOf(cadence) {
   const time = '04:00:00', time_zone = zone();
   return cadence === 'daily' ? { kind: 'daily', daily: { time, time_zone } } : { kind: 'weekly', weekly: { weekdays: [7], time, time_zone } };
+}
+
+/** The destination that opens a Dream session: the Dream preset, in a project's own directory. */
+export const dreamTarget = (kind, cwd) => ({ kind, create: { ...(cwd && { cwd }), agentPreset: DREAM_PRESET } });
+/**
+ * Whether a managed task delivers elsewhere. The Automation page and the schedule tools
+ * rewrite a target without the Dream preset (the page keeps it only while the project is
+ * unchanged). A wake-up then opens a normal session, is run there as an ordinary task and
+ * never reaches the partition.
+ */
+export function lostDreamTarget(item, registered) {
+  const target = item?.target;
+  return !!target && target.kind !== 'session' && (target.create?.agentPreset !== DREAM_PRESET || (registered?.cwd !== undefined && target.create?.cwd !== registered.cwd));
 }
 
 /** Whether an event may start a Dream for one partition now. */
@@ -29,6 +44,7 @@ export function triggerGate({ state, sessions, config, now }) {
 
 export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyConfig, now = Date.now, log = line => console.info(line) }) {
   const scanned = new Map();
+  const fired = new Map(); // partition key -> an admitted wake-up, with the lastDreamAt and retryAfter of the partition then
   let listed, reconciledAt = 0, running = null;
   const journal = record => { try { log('[memory-dream] ' + JSON.stringify(record)); } catch { /* observational */ } };
 
@@ -66,16 +82,29 @@ export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyC
 
   async function create(schedule, config, p) {
     const timing = timingOf(config.cadence);
-    const task = await schedule.create({ title: `整理记忆 · ${p.title}`, prompt: reminderFor(p.scope), timing,
-      target: { kind: 'new_once', create: { ...(p.cwd && { cwd: p.cwd }), agentPreset: DREAM_PRESET } } });
+    const task = await schedule.create({ title: `整理记忆 · ${p.title}`, prompt: reminderFor(p.scope), timing, target: dreamTarget('new_once', p.cwd) });
     // Without the fallback, or with auto-dream off, the task only serves event-driven and manual runs.
     if (!(config.enabled && config.cadence !== 'off')) {
-      try { await schedule.edit({ id: task.id, action: 'update', patch: { active: false } }); }
+      try { await schedule.edit({ id: task.id, action: 'update', patch: { active: false } });
+      }
       catch { journal({ outcome: 'task-pause-failed', scope: p.scope }); }
     }
     journal({ outcome: 'task-created', scope: p.scope });
     return { id: task.id, scope: p.scope, title: `整理记忆 · ${p.title}`, ...(p.cwd && { cwd: p.cwd }) };
   }
+
+  // The page and the tools cannot write the preset back; the service can. Keep the
+  // destination kind the owner chose, with the settings a new task gets.
+  async function repair(schedule, t, item) {
+    try { await schedule.edit({ id: t.id, action: 'update', patch: { target: dreamTarget(item.target.kind, t.cwd) } });
+    }
+    catch { journal({ outcome: 'task-repair-failed', scope: t.scope }); return false; }
+    journal({ outcome: 'task-repaired', scope: t.scope });
+    return true;
+  }
+  // What a wake-up must change in its partition: a Dream records its time, a failure its retry.
+  const trace = key => { try { const s = store(key, false, db => readState(db)); return s ? { lastDreamAt: s.lastDreamAt, retryAfter: s.retryAfter ?? null } : {}; } catch { return {}; } };
+  const unchanged = (key, state) => { const f = fired.get(key); return !!f && now() - f.at < HOLD_MS && f.lastDreamAt === state.lastDreamAt && f.retryAfter === (state.retryAfter ?? null); };
 
   // Keep one task per partition, in line with the settings. Overlapping calls share one run.
   function reconcile() {
@@ -98,6 +127,7 @@ export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyC
           if (t.removed) continue;
           const item = live.get(t.id);
           if (!item) continue;
+          if (lostDreamTarget(item, t)) await repair(schedule, t, item);
           if ((item.status === 'active') !== active) await schedule.edit({ id: t.id, action: 'update', patch: { active } });
           if (item.kind !== timing.kind) await schedule.edit({ id: t.id, action: 'update', patch: { timing } });
         }
@@ -115,7 +145,12 @@ export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyC
   async function manualRun(key) {
     const schedule = ctx.get?.('schedule'), task = (await readConfig()).tasks[key];
     if (!schedule || !task || task.removed) return 'no-task';
+    // The page can change the target between two reconciliations: look right before delivering.
+    const item = typeof schedule.view === 'function' ? await schedule.view({ id: task.id }).catch(() => undefined) : undefined;
+    if (lostDreamTarget(item, task) && !await repair(schedule, task, item)) return 'target-unrepaired';
     const result = await schedule.run({ id: task.id });
+    // Until this wake-up shows in the partition, no automatic trigger repeats it.
+    if (!result?.code) fired.set(key, { at: now(), ...trace(key) });
     return result?.code ?? 'started';
   }
 
@@ -136,8 +171,11 @@ export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyC
         if (!state) continue;
         const since = state.lastDreamAt ?? 0, fresh = countNew(rows, since, scope === 'project' ? key : undefined, gone);
         const gate = triggerGate({ state, sessions: fresh, config, now: now() });
-        journal({ outcome: gate.ok ? 'triggered' : 'not-due', trigger: 'event', scope, sessions: fresh, hours: since ? Math.floor((now() - since) / 3600_000) : null, ...(gate.ok ? {} : { gate: gate.reason }) });
-        if (gate.ok) await manualRun(key);
+        // A wake-up that left no trace in the partition is not repeated within the hold.
+        const waiting = gate.ok && unchanged(key, state);
+        journal({ outcome: gate.ok ? (waiting ? 'awaiting' : 'triggered') : 'not-due', trigger: 'event', scope, sessions: fresh, hours: since ? Math.floor((now() - since) / 3600_000) : null,
+          ...(gate.ok ? (waiting ? { gate: 'awaiting' } : {}) : { gate: gate.reason }) });
+        if (gate.ok && !waiting) await manualRun(key);
       }
     } catch { journal({ outcome: 'trigger-failed' }); }
   }

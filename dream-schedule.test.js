@@ -116,9 +116,14 @@ test('a finished business turn triggers due partitions once per ten minutes; oth
   assert.equal(runs(), 2);
   await turn({ id: 's10', header: { cwd: f.cwd } }); await settle();
   assert.equal(runs(), 2, 'not again within ten minutes');
+  // Neither wake-up has reached its partition (no lease, no run): an hour holds them.
   f.tick(11 * 60_000);
   await turn({ id: 's11', header: { cwd: f.cwd } }); await settle();
-  assert.equal(runs(), 4, 'each partition is asked again after the scan window');
+  assert.equal(runs(), 2, 'a wake-up that left no trace is not repeated within the hour');
+  assert.ok(f.lines.some(l => l.includes('"outcome":"awaiting"')), 'and the journal says it is waiting');
+  f.tick(50 * 60_000);
+  await turn({ id: 's13', header: { cwd: f.cwd } }); await settle();
+  assert.equal(runs(), 4, 'each partition is asked again once the hold is over');
   await f.setConfig({ enabled: false });
   f.tick(11 * 60_000);
   await turn({ id: 's12', header: { cwd: f.cwd } }); await settle();
@@ -126,4 +131,44 @@ test('a finished business turn triggers due partitions once per ten minutes; oth
   assert.ok(f.lines.some(l => l.includes('"outcome":"triggered"')));
 assert.ok(f.lines.some(l => l.includes('"gate":"too-few"')), 'a partition that is not due says why');
   assert.ok(f.lines.some(l => l.includes('"sessions":5')));
+});
+
+test('a target the Automation page rewrote without the preset is put back at the next reconciliation', async t => {
+  const f = fixture(t);
+  save(f.store, f.key, 'First memory text.'); save(f.store, f.key, 'Second memory text.');
+  save(f.store, 'system', 'A system memory.'); save(f.store, 'system', 'Another system memory.');
+  await f.scheduler.reconcile();
+  // The page: switching a session-bound task to a new session per delivery drops the preset and takes the default project.
+  for (const id of f.schedule.tasks.keys()) await f.schedule.edit({ id, action: 'update', patch: { target: { kind: 'new', create: { cwd: '/elsewhere' } } } });
+  await f.scheduler.reconcile();
+  const taskOf = title => [...f.schedule.tasks.values()].find(x => x.title === title);
+  assert.deepEqual(taskOf('整理记忆 · 系统').target, { kind: 'new', create: { agentPreset: DREAM_PRESET } });
+  assert.deepEqual(taskOf('整理记忆 · P').target, { kind: 'new', create: { cwd: f.cwd, agentPreset: DREAM_PRESET } });
+  assert.equal(f.lines.filter(l => l.includes('"task-repaired"')).length, 2);
+  // Sound targets, a session-bound one included, are left alone.
+  const repairs = () => f.schedule.calls.filter(c => c[0] === 'edit' && c[3]?.target?.create?.agentPreset === DREAM_PRESET).length;
+  const before = repairs();
+  await f.schedule.edit({ id: taskOf('整理记忆 · P').id, action: 'update', patch: { target: { kind: 'session', sessionId: 'reserved' } } });
+  await f.scheduler.reconcile();
+  assert.equal(repairs(), before);
+});
+
+test('a target changed after the last reconciliation is checked right before the wake-up is delivered', async t => {
+  const f = fixture(t);
+  save(f.store, f.key, 'First memory text.'); save(f.store, f.key, 'Second memory text.');
+  save(f.store, 'system', 'A system memory.'); save(f.store, 'system', 'Another system memory.');
+  await f.scheduler.reconcile();
+  const [, task] = [...f.schedule.tasks].find(([, x]) => x.title === '整理记忆 · 系统');
+  task.target = { kind: 'new', create: { cwd: '/elsewhere', agentPreset: 'standard' } };
+  assert.equal(await f.scheduler.manualRun('system'), 'started');
+  const order = f.schedule.calls.map(c => c[0] === 'edit' && c[3]?.target?.create?.agentPreset ? 'repair' : c[0] === 'run' ? 'run' : null).filter(Boolean);
+  assert.deepEqual(order.slice(-2), ['repair', 'run']);
+  assert.deepEqual(task.target, { kind: 'new', create: { agentPreset: DREAM_PRESET } });
+  // A repair the schedule refuses ends the request before any delivery.
+  const runs = f.schedule.calls.filter(c => c[0] === 'run').length;
+  task.target = { kind: 'new', create: {} };
+  f.schedule.edit = async () => { throw new Error('storage down'); };
+  assert.equal(await f.scheduler.manualRun('system'), 'target-unrepaired');
+  assert.equal(f.schedule.calls.filter(c => c[0] === 'run').length, runs);
+  assert.ok(f.lines.some(l => l.includes('"task-repair-failed"')));
 });

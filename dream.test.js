@@ -147,6 +147,22 @@ test('the light gate rejects a scheduled wake-up with nothing to curate and says
   assert.equal((await preStep(a, [reminder()])).kind, 'enter');
 });
 
+test('a wake-up delivered to a normal session is refused without a model call', async t => {
+  const { store, key, agent, preStep, appended, lines } = setup(t);
+  save(store, key, 'First memory text.', ['a'], 'first memory');
+  save(store, key, 'Second memory text.', ['b'], 'second memory');
+  // A task whose target lost the preset opens a standard session: it gets no Dream tools.
+  const a = agent('session-normal', { agentPreset: 'standard' });
+  assert.equal(a.definitions().length, 0);
+  assert.equal((await preStep(a, [reminder()])).kind, 'reject');
+  assert.match(appended.at(-1).data.content[0].text, /普通会话/);
+  assert.ok(lines.some(l => l.includes('"outcome":"stray"') && l.includes('"scope":"project"')));
+  // A turn that also carries the user's own message is never refused; other reminders, and later steps, are not ours.
+  assert.equal((await preStep(a, [reminder(), human()])).kind, 'enter');
+  assert.equal((await preStep(a, [reminder('发周报')])).kind, 'enter');
+  assert.equal((await preStep(a, [reminder()], 2)).kind, 'enter');
+});
+
 test('two Dreams cannot hold one partition', async t => {
   const { store, key, agent } = setup(t);
   save(store, key, 'First memory text.', ['a'], 'first memory');
@@ -254,8 +270,10 @@ test('a blank session that selects the Dream preset in place is equipped then, a
   assert.deepEqual(names(a), []);
   assert.equal(a.live.restrict, 0);
   assert.equal(scopeKeys(a.session)?.project, key);
-  assert.equal((await preStep(a, [reminder()])).kind, 'enter');
-  assert.equal(appended.length, 0);
+  // A wake-up of a Dream task that reaches this normal session is refused, not run; the user's own word still passes.
+  assert.equal((await preStep(a, [reminder()])).kind, 'reject');
+  assert.match(appended.at(-1).data.content[0].text, /普通会话/);
+  assert.equal((await preStep(a, [human('整理一下')])).kind, 'enter');
 });
 
 test('a session whose record already names the preset is equipped without a selection event; a reloaded plugin replaces the equipment', async t => {

@@ -9,6 +9,7 @@ import {
 import { validateDream, dreamHint, dreamLimitsText, DREAM_LIMITS } from './dream-proposal.js';
 import { KEY_PATTERN } from './dream-settings.js';
 import { acknowledge as acknowledgeRun } from './dream-store.js';
+import { reminderFor } from './dream-schedule.js';
 
 export const DREAM_TOOLS = Object.freeze(['dream_status', 'read_memory', 'dream_apply', 'dream_confirm', 'dream_undo']);
 const REMINDER = '[SCHEDULE REMINDER]';
@@ -23,11 +24,14 @@ const GATE_TEXT = {
   'too-few': '可整理的记忆少于 2 条',
   lease: '另一次整理正在进行',
   'retry-later': '上次整理失败，稍后自动重试',
+  stray: '提醒投递到了普通会话，任务目标不是整理会话',
 };
 
 /** Which partition a scheduled reminder asks for; the task prompt names it. */
 export const reminderScope = text => (/范围[:：]\s*system|scope[:：]\s*system/iu.test(text) ? 'system' : 'project');
 export const isReminder = m => m?.source?.kind === 'schedule' && textOf(m).startsWith(REMINDER);
+/** One of this plugin's own wake-ups, by the prompt the scheduler quotes in its reminder. */
+const isDreamReminder = m => isReminder(m) && ['system', 'project'].some(scope => textOf(m).includes(`reminder_prompt_json: ${JSON.stringify(reminderFor(scope))}`));
 
 /**
  * The Dream: a scheduled, observable curation pass that runs in its own top-level
@@ -399,12 +403,28 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     if (!run.settled) settle(run, event.data?.reason?.kind === 'completed' ? 'no-change' : 'failed');
   }
 
-  // Light gate: a scheduled wake-up with nothing to curate spends no model call. The
-  // rejected reminder never reaches the history, so the reason is appended instead.
+  // A refused wake-up spends no model call. The rejected reminder never reaches the
+  // history, so the reason is appended in its place.
+  const refuse = (session, outcome, scope, reason) => {
+    journal({ outcome, trigger: 'schedule', scope, gate: reason });
+    try {
+      session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'auto-memory', form: 'dream-skip' },
+        content: [{ type: 'text', text: `【记忆整理】${day(now())} 未执行：${GATE_TEXT[reason] ?? reason}。` }] }, { surfaceOp: 'append' });
+    } catch { /* the journal still records the refusal */ }
+    return { kind: 'reject' };
+  };
+
+  // Light gate: a scheduled wake-up with nothing to curate spends no model call.
   ctx.on('agent/pre-step', async (payload, next) => {
     const session = payload.agent?.session;
-    if (!isDreamSession(session) && !sync(session, payload.agent)) return next();
     const human = (payload.messages ?? []).some(m => m?.source?.kind === 'user' && m.source.principal === undefined);
+    if (!isDreamSession(session) && !sync(session, payload.agent)) {
+      // A wake-up that reached a normal session has no Dream tools: run there it spends the
+      // model on an ordinary task and leaves no trace in the partition. The scheduler
+      // repairs the task and holds the partition for a while.
+      const stray = payload.step === 1 && !human && (payload.messages ?? []).find(isDreamReminder);
+      return stray ? refuse(session, 'stray', reminderScope(textOf(stray)), 'stray') : next();
+    }
     if (human) humanTurns.add(session.id);
     if (payload.step === 1) {
       const reminder = (payload.messages ?? []).find(isReminder);
@@ -414,14 +434,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         let verdict;
         try { verdict = key ? gate(store(key, false, db => readState(db)) ?? { active: 0, changesSince: 0, lastDreamAt: null }, now()) : { ok: false, reason: 'too-few' }; }
         catch { verdict = { ok: false, reason: 'retry-later' }; }
-        if (!verdict.ok) {
-          journal({ outcome: 'skipped', trigger: 'schedule', scope, gate: verdict.reason });
-          try {
-            session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'auto-memory', form: 'dream-skip' },
-              content: [{ type: 'text', text: `【记忆整理】${day(now())} 未执行：${GATE_TEXT[verdict.reason] ?? verdict.reason}。` }] }, { surfaceOp: 'append' });
-          } catch { /* the journal still records the skip */ }
-          return { kind: 'reject' };
-        }
+        if (!verdict.ok) return refuse(session, 'skipped', scope, verdict.reason);
       }
     }
     return next();
