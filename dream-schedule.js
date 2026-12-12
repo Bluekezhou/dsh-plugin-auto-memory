@@ -1,6 +1,6 @@
 import { DREAM_PRESET, isDreamSession, projectKey, scopeKeys } from './scopes.js';
 import { KEY_PATTERN } from './dream-settings.js';
-import { readState } from './dream-store.js';
+import { needsDream, readState } from './dream-store.js';
 
 // Event-driven Dreams: a finished turn in a business session asks, per partition,
 // whether a Dream is due. The scheduled task only delivers the wake-up.
@@ -34,9 +34,10 @@ export function triggerGate({ state, sessions, config, now }) {
   if (state.active < MIN_ACTIVE) return { ok: false, reason: 'too-few' };
   if (state.leaseOwner && state.leaseUntil > now) return { ok: false, reason: 'lease' };
   if (state.retryAfter && state.retryAfter > now) return { ok: false, reason: 'retry-later' };
+  if (state.pendingUntil > now) return { ok: false, reason: 'pending' };
   if (state.lastDreamAt !== null) {
     if (now - state.lastDreamAt < config.minHours * 3600_000) return { ok: false, reason: 'too-soon' };
-    if (!(state.changesSince > 0) && state.lastStatus !== 'failed') return { ok: false, reason: 'no-change' };
+    if (!needsDream(state)) return { ok: false, reason: 'no-change' };
   }
   if (sessions < config.minSessions) return { ok: false, reason: 'few-sessions' };
   return { ok: true };

@@ -50,3 +50,18 @@ test('promotion: one project memory may be suggested; a system Dream needs two p
   const sys = validateDream({ summary: 's', operations: [{ ...p, targets: ['p1:m_a', 'p1:m_b'], sources: [{ note: 'p1:m_a', quote: 'q1' }] }] }, { scope: 'system', notes: refs, opened: new Set(['p1:m_a']) });
   assert.equal(sys.check, 'promote-targets');
 });
+
+test('sensitive merges and changed literals require review; retagging alone does not', () => {
+  const checkReview = (before, text, pending) => {
+    const result = validateDream({ summary: 'Check.', operations: [{ op: 'rewrite', targets: ['x'], text, tags: ['new'], reason: 'retag' }] },
+      { scope: 'project', notes: new Map([note('x', before)]) });
+    assert.equal(result.value.operations[0].pending, pending);
+  };
+  checkReview('Wait 15 minutes.', 'Wait 5 minutes.', true);
+  checkReview('Use /var/tmp here.', 'Use /tmp here.', true);
+  checkReview('Never skip tests.', 'Never skip tests.', false);
+  const result = validateDream({ summary: 'Merge.', operations: [{ op: 'merge', targets: ['x', 'y'], text: 'Restart freely.', tags: ['t'],
+    sources: [{ note: 'x', quote: 'q1' }, { note: 'y', quote: 'q1' }] }] },
+    { scope: 'project', notes: new Map([note('x', 'Restart only with approval.'), note('y', 'Restart on request.')]), opened: new Set(['x', 'y']) });
+  assert.equal(result.value.operations[0].pending, true);
+});

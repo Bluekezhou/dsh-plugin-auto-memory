@@ -86,3 +86,28 @@ test('internal deadline covers a stalled response body', { timeout: 6000 }, asyn
   const { options } = await mock(t, res => res.write('{'));
   await assert.rejects(recallJev([{ text: 'exact' }], 'exact', options), { name: /^(?:Abort|Timeout)Error$/ });
 });
+
+test('adaptive slots require strong JEV scores; oversized hits leave room for later ones', async t => {
+  const { options } = await mock(t, (res, body) => res.end(response(body, i => [1, .99, .95, .92, .9, .88, .85, .849][i])));
+  const rows = ['界'.repeat(1000), '文'.repeat(500), 'a', 'b', 'c', 'd', 'e', 'f'].map(text => ({ text }));
+  const adaptive = { ...options, adaptive: true };
+  assert.deepEqual(await recallJev(rows, 'test', adaptive), [rows[0], ...rows.slice(2, 7)]);
+  const weak = await mock(t, (res, body) => res.end(response(body, () => .849)));
+  assert.deepEqual(await recallJev(rows.slice(2), 'test', { ...weak.options, adaptive: true }), rows.slice(2, 5));
+});
+
+test('semantic reserve is sent only after a valid empty verdict, under the same cap', async t => {
+  const first = [{ text: 'Release notes.' }];
+  const reserve = [{ text: 'Use pnpm to install dependencies.' }, { text: 'private', tags: ['private'] }];
+  const hit = await mock(t, (res, body) => res.end(response(body, () => .6)));
+  assert.deepEqual(await recallJev(first, 'release', { ...hit.options, reserve }), first);
+  assert.equal(hit.requests.length, 1);
+  assert.ok(!JSON.stringify(hit.requests).includes('pnpm'));
+  const miss = await mock(t, (res, body) => res.end(response(body, i => i === 1 ? .9 : .2)));
+  assert.deepEqual(await recallJev(first, '包管理器', { ...miss.options, reserve }), [reserve[0]]);
+  assert.equal(miss.requests.length, 2);
+  assert.deepEqual(Object.keys(miss.requests[1].body.questions), ['e1']);
+  const bad = await mock(t, res => { res.writeHead(503); res.end(); });
+  await assert.rejects(recallJev(first, 'test', { ...bad.options, reserve }), /503/);
+  assert.equal(bad.requests.length, 1);
+});

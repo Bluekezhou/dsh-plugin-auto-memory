@@ -49,10 +49,11 @@
                 quotes do not support. Prune: retire duplicates, notes superseded by a later rule, and notes that were
                 only true for a past moment; when a project memory repeats a read-only system memory, retire it as its
                 duplicate; suggest promote only for a preference that clearly applies to every project. Then call
-                dream_apply exactly once, with an empty list if nothing should change. A rejection names the operation
+                dream_apply exactly once, with an empty list if nothing should change. If more than 12 operations are needed,
+                submit the best 12 with hasMore: true and leave the rest for a future run. A rejection names the operation
                 and the rule to fix: correct only that and call again. Finish with a short report in the user's
-                language: what changed, what waits for confirmation, and how to undo; if nothing changed, say the
-                memories are already tight. When the user later confirms, declines or asks to undo in this
+                language: what changed, what waits for confirmation, and how to undo; report skipped or deferred work; only call the
+                memories already tight after an explicit no-change result. When the user later confirms, declines or asks to undo in this
                 conversation, use dream_confirm or dream_undo with the runId; never confirm on your own.
           - id: memory-dreamer-executor
             name: '@deepseek-ai/dsh-tool-executor-native'

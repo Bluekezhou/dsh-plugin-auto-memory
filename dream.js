@@ -23,7 +23,8 @@ const GATE_TEXT = {
   'no-change': '上次整理后记忆没有变化',
   'too-few': '可整理的记忆少于 2 条',
   lease: '另一次整理正在进行',
-  'retry-later': '上次整理失败，稍后自动重试',
+  pending: '上一批整理仍在等待确认',
+  'retry-later': '上次整理未完成，稍后自动重试',
   stray: '提醒投递到了普通会话，任务目标不是整理会话',
 };
 
@@ -131,7 +132,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     run.settled = true; run.status = status;
     try {
       store(run.key, true, db => {
-        finishLease(db, run.id, now(), status === 'failed' ? 'failed' : status);
+        finishLease(db, run.id, now(), status);
         if (!extra.saved) saveRun(db, { id: run.id, scope: run.scope, sessionId: run.sessionId, trigger: run.trigger, startedAt: run.startedAt, finishedAt: now(), status,
           provider: run.provider, model: run.model, summary: extra.summary ?? null, operations: extra.operations ?? [] });
       });
@@ -148,7 +149,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         const key = keyOf(session, scope);
         if (!key) throw Error('This Dream session has no usable project directory.');
         let run = runs.get(session.id);
-        if (run && (run.settled || run.scope !== scope)) { if (!run.settled) settle(run, 'no-change'); run = undefined; }
+        if (run && (run.settled || run.scope !== scope)) { if (!run.settled) settle(run, 'incomplete'); run = undefined; }
         const dates = await eventTimes(store(key, false, db => undated(db)) ?? []);
         const id = run?.id ?? newRunId();
         let data;
@@ -170,13 +171,15 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         run ??= { id, scope, key, sessionId: session.id, trigger: triggers.get(session.id) ?? 'manual', startedAt: now(), provider: route?.provider, model: route?.model, opened: new Set(), rejections: 0,
           // Whether changes wait for the owner: a setting per scope, falling back to the safe side.
           confirmAll: scope === 'system' ? confirm?.system !== false : confirm?.project === true };
+        run.snapshotChanges = data.state.changesSince;
+        run.opened.clear();
         run.notes = new Map([...writable, ...refs].map(n => [n.id, n]));
         run.retired = data.retired; run.suppressed = data.suppressed;
         runs.set(session.id, run);
         journal({ outcome: 'started', trigger: run.trigger, scope, count: writable.length, references: refs.length });
-        return { runId: id, scope, today: day(now()), state: { lastDreamAt: day(data.state.lastDreamAt), changesSince: data.state.changesSince, active: data.state.active },
+        return { runId: id, scope, today: day(now()), state: { lastDreamAt: day(data.state.lastDreamAt), changesSince: data.state.changesSince, continuing: data.state.morePending, active: data.state.active },
           notes: writable.map(view), references: refs.map(view), pending: data.pending.map(pendingView),
-          confirmation: scope === 'system' ? 'All changes to system memories wait for the user to confirm.' : 'Project changes apply at once and can be undone for 7 days; promotions wait for confirmation.',
+          confirmation: run.confirmAll ? 'All changes wait for confirmation.' : 'Promotions and sensitive edits wait for confirmation; other edits apply immediately.',
           limits: dreamLimitsText };
       },
     },
@@ -197,6 +200,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     dream_apply: {
       description: 'Submit this Dream\'s operations once: merge, rewrite, retire, promote. The host checks them; a rejection names the operation and the rule to fix. An empty operations list records that the memories are already tight.',
       parameters: params({
+        hasMore: { type: 'boolean', description: 'Set true if you filled all 12 slots and still have work for a future Dream.' },
         summary: { type: 'string', maxLength: DREAM_LIMITS.summaryMax },
         operations: { type: 'array', maxItems: DREAM_LIMITS.operations, items: params({
           op: { type: 'string', enum: ['merge', 'rewrite', 'retire', 'promote'] }, targets: { type: 'array', items: { type: 'string' } },
@@ -221,15 +225,21 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         try {
           applied = store(run.key, true, db => {
             if (!holdsLease(db, run.id, now())) throw Object.assign(Error('lease lost'), { code: 'leased' });
+            // Capture external writes before our own note triggers fire, under the same write lock.
+            const remaining = Math.max(0, readState(db).changesSince - run.snapshotChanges);
             const results = applyOperations(db, run.id, direct);
             const all = [...results, ...waiting, ...dropped];
-            const status = waiting.length ? 'pending' : results.some(r => r.state === 'applied') ? 'committed' : 'no-change';
+            const missed = results.some(r => r.state === 'dropped');
+            const changed = results.some(r => r.state === 'applied');
+            const status = waiting.length ? 'pending' : changed ? (missed ? 'partially-applied' : 'committed')
+              : missed ? 'all-dropped' : dropped.length ? 'suppressed' : 'no-change';
+            const more = missed || (a.hasMore === true && (changed || waiting.length > 0));
             const record = { id: run.id, scope: run.scope, sessionId: run.sessionId, trigger: run.trigger, startedAt: run.startedAt, finishedAt: now(), status,
               provider: run.provider, model: run.model, summary, operations: all, expiresAt: waiting.length ? now() + PENDING_MS : null };
             saveRun(db, record);
             if (waiting.length) supersedePending(db, run.id, now());
-            finishLease(db, run.id, now(), status);
-            return { all, status, record };
+            finishLease(db, run.id, now(), status, remaining, more);
+            return { all, status, record, more };
           });
         } catch (error) {
           settle(run, 'failed');
@@ -241,13 +251,13 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         const count = s => applied.all.filter(o => o.state === s).length;
         journal({ outcome: applied.status, trigger: run.trigger, scope: run.scope, elapsedMs: now() - run.startedAt, rejections: run.rejections,
           applied: count('applied'), pending: count('pending'), dropped: count('dropped'), ops: Object.fromEntries(['merge', 'rewrite', 'retire', 'promote'].map(k => [k, operations.filter(o => o.op === k).length])) });
-        return { runId: run.id, status: applied.status,
+        return { runId: run.id, status: applied.status, morePending: applied.more,
           results: applied.all.map(o => ({ op: o.op, targets: o.targets.map(t => t.id), state: o.state, ...(o.reason && o.state === 'dropped' && { reason: o.reason }), ...(o.after && { newId: o.after.id }) })),
           ...(applied.all.some(o => o.state === 'dropped') && { droppedMeaning: {
             changed: 'that memory changed after dream_status, so it was left alone; call dream_status again and re-read it if it still needs work',
             error: 'it could not be saved; nothing changed for it', duplicate: 'an active memory already has that text',
             'declined-before': 'the user declined this same proposal recently' } }),
-          ...(applied.status === 'committed' && { undo: `dream_undo with this runId until ${day(now() + UNDO_MS)}` }),
+          ...(applied.all.some(o => o.state === 'applied') && { undo: `dream_undo with this runId until ${day(now() + UNDO_MS)}` }),
           ...(waiting.length && { confirmation: 'Tell the user which items wait for confirmation and that they can answer here (dream_confirm) or in the memory settings.' }) };
       },
     },
@@ -400,7 +410,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     const run = runs.get(session.id);
     if (!run) return;
     runs.delete(session.id);
-    if (!run.settled) settle(run, event.data?.reason?.kind === 'completed' ? 'no-change' : 'failed');
+    if (!run.settled) settle(run, event.data?.reason?.kind === 'completed' ? 'incomplete' : 'failed');
   }
 
   // A refused wake-up spends no model call. The rejected reminder never reaches the

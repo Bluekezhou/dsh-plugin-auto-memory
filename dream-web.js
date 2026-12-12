@@ -32,7 +32,7 @@ async function readAction(req) {
 export function installDreamWeb(ctx, { store, listKeys, readConfig, modifyConfig, scheduler, dream, now = Date.now }) {
   const runView = r => ({ runId: r.id, scope: r.scope, status: r.status, trigger: r.trigger, at: r.finishedAt ?? r.startedAt, summary: r.summary, sessionId: r.sessionId,
     counts: counts(r.operations), undone: !!r.undoneAt,
-    undoable: !r.undoneAt && ['committed', 'confirmed'].includes(r.status) && r.finishedAt > now() - UNDO_MS });
+    undoable: !r.undoneAt && r.operations.some(o => ['applied', 'accepted'].includes(o.state)) && r.finishedAt > now() - UNDO_MS });
   const rowsOf = key => store(key, false, db => listRuns(db, 30)) ?? [];
   const waiting = r => r.status === 'pending' && (!r.expiresAt || r.expiresAt > now());
 
@@ -43,7 +43,7 @@ export function installDreamWeb(ctx, { store, listKeys, readConfig, modifyConfig
     if (!keys?.project) return {};
     const { config } = await readConfig();
     const system = rowsOf('system').find(waiting), project = rowsOf(keys.project).find(waiting);
-    const notice = rowsOf(keys.project).find(r => r.status === 'committed' && !r.undoneAt && !r.acknowledged && r.finishedAt > now() - NOTICE_MS);
+    const notice = rowsOf(keys.project).find(r => ['committed', 'partially-applied'].includes(r.status) && !r.undoneAt && !r.acknowledged && r.finishedAt > now() - NOTICE_MS);
     const list = system ?? project, snoozed = config.snoozeUntil > now();
     return { ...(snoozed && { snoozed }),
       ...(list && !snoozed && { pending: { key: system ? 'system' : keys.project, ...dream.pendingView(list) } }),
@@ -61,7 +61,12 @@ export function installDreamWeb(ctx, { store, listKeys, readConfig, modifyConfig
       if (t || state?.active > 0) rows.push({ key, scope: key === 'system' ? 'system' : 'project', title: t?.title ?? (key === 'system' ? '整理记忆 · 系统' : titles.get(key) ?? ''),
         managed: !!t, removed: !!t?.removed, status: item?.status ?? null, next: item?.scheduledAtLocal ?? null,
         active: state?.active ?? 0, lastDreamAt: state?.lastDreamAt ?? null });
-      for (const r of rowsOf(key)) (waiting(r) ? pending : runs).push({ key, ...(waiting(r) ? dream.pendingView(r) : runView(r)) });
+      for (const r of rowsOf(key)) {
+        const view = runView(r);
+        if (waiting(r)) pending.push({ key, ...dream.pendingView(r) });
+        // A mixed batch needs both the review card and the history undo action.
+        if (!waiting(r) || view.undoable) runs.push({ key, ...view });
+      }
     }
     runs.sort((a, b) => b.at - a.at);
     return { config: publicConfig(config), tasks: rows, pending, runs: runs.slice(0, 30) };

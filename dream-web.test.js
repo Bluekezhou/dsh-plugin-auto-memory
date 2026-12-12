@@ -127,10 +127,10 @@ test('a committed project Dream is announced once in its conversations; snooze, 
   await a.call('dream_status', {});
   const applied = await a.call('dream_apply', { summary: 'Dated the release rule.', operations: [
     { op: 'rewrite', targets: [p1.id], text: 'On 2026-12-05 we chose Friday releases.', tags: ['t'], reason: 'absolute-date' },
-    { op: 'retire', targets: [p2.id], reason: 'stale' } ] });
+    { op: 'rewrite', targets: [p2.id], reason: 'retag', text: 'Use pnpm here.', tags: ['pnpm'] } ] });
   assert.equal(applied.status, 'committed', 'project changes apply at once by default');
   const dock = (await f.json('GET', '?sessionId=biz')).body;
-  assert.equal(dock.notice.runId, applied.runId); assert.deepEqual(dock.notice.counts, { merge: 0, rewrite: 1, retire: 1, promote: 0 });
+  assert.equal(dock.notice.runId, applied.runId); assert.deepEqual(dock.notice.counts, { merge: 0, rewrite: 2, retire: 0, promote: 0 });
   assert.equal((await f.json('POST', '', { action: 'ack', key, runId: applied.runId })).status, 200);
   assert.equal((await f.json('GET', '?sessionId=biz')).body.notice, undefined, 'acknowledged notices do not return');
   // A manual run and a restored task go through the schedule; a removed task reports why it cannot run.
@@ -146,4 +146,22 @@ test('a committed project Dream is announced once in its conversations; snooze, 
   assert.equal(f.calls.length, 1);
   assert.equal((await f.json('POST', '', { action: 'run', key: 'nope' })).status, 400);
   assert.ok(p2.id && p3.id);
+});
+
+test('a mixed pending batch exposes undo for applied changes and closes pending review', async t => {
+  const f = await fixture(t), key = f.key;
+  const x = save(f.store, key, 'Keep release notes concise.');
+  const y = save(f.store, key, 'Release on Fridays.');
+  const a = f.dreamer('dream-mixed', 'project');
+  await a.call('dream_status', {});
+  const r = await a.call('dream_apply', { summary: 'Review release rules.', operations: [
+    { op: 'retire', targets: [y.id], reason: 'stale' },
+    { op: 'rewrite', targets: [x.id], text: 'Write concise release notes.', tags: ['release'], reason: 'tighten' },
+  ] });
+  assert.equal(r.status, 'pending');
+  assert.ok(notes(f.store, key).includes('Write concise release notes.'));
+  assert.equal((await f.json('GET')).body.runs.find(row => row.runId === r.runId).undoable, true);
+  assert.equal((await f.json('POST', '', { action: 'undo', key, runId: r.runId })).body.status, 'undone');
+  assert.deepEqual(notes(f.store, key).sort(), ['Keep release notes concise.', 'Release on Fridays.']);
+  assert.equal((await f.json('GET')).body.runs.find(row => row.runId === r.runId).status, 'undone');
 });

@@ -105,15 +105,18 @@ export function jevTransport({ baseUrl = BASE, apiKey, model = MODEL, signal } =
 }
 
 /** Classify caller-approved outbound data only. All-or-nothing: never substitute lexical hits. */
-export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = MODEL, signal } = {}) {
+export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = MODEL, signal, adaptive = false, reserve = [] } = {}) {
   signal?.throwIfAborted();
   if (!Array.isArray(rows) || !rows.length || typeof query !== 'string') return [];
   const userMessage = Array.from(query.slice(0, 4000)).slice(0, 2000).join('').trim();
   if (!userMessage) return [];
-  const candidates = rows.slice(0, MAX_CANDIDATES).filter(r => typeof r?.text === 'string' &&
+  const eligible = r => typeof r?.text === 'string' &&
     r.text.length > 0 && r.text.length <= 4096 && Buffer.byteLength(r.text) <= 4096 &&
     (r.tags == null || (Array.isArray(r.tags) && r.tags.length <= 16 && r.tags.every(t =>
-      typeof t === 'string' && t.length <= 64 && !/^(?:private|secret|sensitive|隐私|私密|敏感)$/iu.test(t.trim())))));
+      typeof t === 'string' && t.length <= 64 && !/^(?:private|secret|sensitive|隐私|私密|敏感)$/iu.test(t.trim()))));
+  const candidates = rows.slice(0, MAX_CANDIDATES).filter(eligible);
+  const firstCount = candidates.length;
+  if (Array.isArray(reserve)) candidates.push(...reserve.slice(0, MAX_CANDIDATES - firstCount).filter(eligible));
   if (!candidates.length) return [];
   const score = jevTransport({ baseUrl, apiKey, model, signal });
   const state = { user_message: userMessage, session: 'main', today: new Date().toISOString().slice(0, 10) };
@@ -125,20 +128,26 @@ export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = M
     questions = {}; cost = overhead;
   }
   for (const [i, row] of candidates.entries()) {
+    if (i === firstCount && i > 0) {
+      await flush();
+      if (scored.some(entry => entry.p >= 0.6)) break;
+    }
     const q = question(row), size = tokens(`${q.instructions} ${CRITERIA.true} ${CRITERIA.false}`) + 40;
     if (cost > overhead && cost + size > BATCH_TOKENS) await flush();
     questions[`e${i}`] = q;
     cost += size;
   }
-  await flush();
+  if (cost > overhead) await flush();
   signal?.throwIfAborted();
   const hits = [];
   let bytes = 0;
   for (const { id, p } of scored.sort((a, b) => b.p - a.p)) {
-    if (p < 0.6 || hits.length === 3) break;
+    // Extra slots are reserved for strong semantic matches, not longer queries.
+    if (p < 0.6 || hits.length >= (adaptive && p >= 0.85 ? 6 : 3)) break;
     const row = candidates[Number(id.slice(1))];
-    bytes += Buffer.byteLength(row.text);
-    if (bytes > 4096) break;
+    const size = Buffer.byteLength(row.text);
+    if (bytes + size > 4096) continue;
+    bytes += size;
     hits.push(row);
   }
   return hits;

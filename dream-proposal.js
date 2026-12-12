@@ -13,6 +13,7 @@ export const dreamLimitsText = `operations: at most ${DREAM_LIMITS.operations}; 
 const REASONS = { rewrite: ['absolute-date', 'tighten', 'retag'], retire: ['duplicate', 'superseded', 'stale'] };
 const datePattern = /(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{4}\/\d{1,2}\/\d{1,2})/u;
 const hints = {
+  batch: 'hasMore must be boolean; use true only with a full batch of 12 operations',
   shape: 'pass {summary, operations}; each operation is {op, targets, text?, tags?, sources?, reason?, by?} with targets a list of memory ids from dream_status',
   summary: `summary must be 1-${DREAM_LIMITS.summaryMax} plain characters`,
   'too-many': `submit at most ${DREAM_LIMITS.operations} operations; keep the most valuable ones`,
@@ -42,6 +43,19 @@ export const dreamHint = check => hints[check] ?? 'the operations do not match t
 const reject = (check, index) => ({ ok: false, check, ...(index !== undefined && { index }) });
 const fields = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every(k => allowed.includes(k));
 
+// Conservative review triggers, not a proof of semantic equivalence. Even a retained
+// negation may have moved to a different clause. Tag-only edits need no review.
+const guarded = /禁止|不|仅|必须|除非|只有|不得|先确认|授权|允许|权限|例外|无需|严禁|请勿|切勿|\b(?:not|never|no|only|unless|except|must|require[sd]?|forbid\w*|allow\w*|permission|approval|authorized?|cannot)\b|n['’]t\b/iu;
+const literals = text => (text.match(/`[^`]+`|(?:[A-Za-z]:)?[/\\][\w./\\-]+|\d+(?:\.\d+)*/gu) ?? []).sort();
+function needsReview(op) {
+  if (op.op === 'retire') return op.reason === 'stale';
+  const before = op.targets.map(t => t.text).join('\n');
+  if (before === op.text) return false;
+  if (guarded.test(before) || guarded.test(op.text)) return true;
+  const after = op.reason === 'absolute-date' ? op.text.replace(datePattern, '') : op.text;
+  return JSON.stringify(literals(before)) !== JSON.stringify(literals(after));
+}
+
 /**
  * Validate one dream_apply call against the run's snapshot.
  * ctx.notes: Map id -> {id, version, kind:'curated'|'original', text, tags, recordedAt, sources, writable, project?}
@@ -49,10 +63,11 @@ const fields = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) &
  */
 export function validateDream(args, ctx) {
   const { scope, notes, opened = new Set(), retired = new Set(), suppressed = new Set() } = ctx;
-  if (!fields(args, ['summary', 'operations']) || !Array.isArray(args.operations)) return reject('shape');
+  if (!fields(args, ['summary', 'operations', 'hasMore']) || !Array.isArray(args.operations)) return reject('shape');
   const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
   if (!summary || summary.length > DREAM_LIMITS.summaryMax || !isSafe(summary)) return reject('summary');
   if (args.operations.length > DREAM_LIMITS.operations) return reject('too-many');
+  if (args.hasMore !== undefined && (typeof args.hasMore !== 'boolean' || (args.hasMore && args.operations.length !== DREAM_LIMITS.operations))) return reject('batch');
   const targeted = new Set(), named = new Set(), out = [], dropped = [];
   for (const [index, raw] of args.operations.entries()) {
     if (!fields(raw, ['op', 'targets', 'text', 'tags', 'sources', 'reason', 'by']) || !Array.isArray(raw.targets) || !raw.targets.every(t => typeof t === 'string')) return reject('shape', index);
@@ -115,7 +130,7 @@ export function validateDream(args, ctx) {
       if (a.op !== 'promote' && retired.has(key)) return reject('resurrects', index);
     }
     a.targets.forEach(id => targeted.add(id));
-    op.pending = a.op === 'promote';
+    op.pending = a.op === 'promote' || needsReview(op);
     op.fingerprint = fingerprint(op);
     if (suppressed.has(op.fingerprint)) { dropped.push({ ...op, state: 'dropped', reason: 'declined-before' }); continue; }
     out.push(op);

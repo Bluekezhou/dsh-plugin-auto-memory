@@ -23,6 +23,7 @@ export function installDreamTracking(db) {
       trigger TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER, status TEXT NOT NULL,
       provider TEXT, model TEXT, summary TEXT, operations TEXT NOT NULL DEFAULT '[]', expires_at INTEGER, undone_at INTEGER, acknowledged INTEGER);
     CREATE TABLE IF NOT EXISTS dream_suppressions (fingerprint TEXT PRIMARY KEY, until INTEGER NOT NULL);`);
+  if (!db.prepare('PRAGMA table_info(dream_state)').all().some(c => c.name === 'more_pending')) db.exec('ALTER TABLE dream_state ADD COLUMN more_pending INTEGER NOT NULL DEFAULT 0');
   // Tables created before acknowledgements existed gain the column in place.
   if (!db.prepare('PRAGMA table_info(dream_runs)').all().some(c => c.name === 'acknowledged')) db.exec('ALTER TABLE dream_runs ADD COLUMN acknowledged INTEGER');
   ensureCreatedAt(db);
@@ -32,16 +33,20 @@ export function installDreamTracking(db) {
 export function readState(db) {
   const row = has(db, 'dream_state') ? db.prepare('SELECT * FROM dream_state WHERE id = 1').get() : undefined;
   const active = has(db, 'notes') ? db.prepare('SELECT COUNT(*) AS n FROM notes').get().n : 0;
-  return { lastDreamAt: row?.last_dream_at ?? null, lastStatus: row?.last_status ?? null, retryAfter: row?.retry_after ?? null,
+  const pendingUntil = has(db, 'dream_runs') ? db.prepare("SELECT MAX(expires_at) AS until FROM dream_runs WHERE status = 'pending'").get().until : null;
+  return { morePending: !!row?.more_pending, pendingUntil, lastDreamAt: row?.last_dream_at ?? null, lastStatus: row?.last_status ?? null, retryAfter: row?.retry_after ?? null,
     changesSince: row ? row.changes_since : active, leaseOwner: row?.lease_owner ?? null, leaseUntil: row?.lease_until ?? null, active };
 }
+
+export const needsDream = state => state.lastDreamAt === null || state.changesSince > 0 || state.morePending || ['failed', 'incomplete', 'all-dropped'].includes(state.lastStatus);
 
 /** The light gate shared by scheduled wake-ups: is there anything a Dream could change? */
 export function gate(state, now, { minActive = 2 } = {}) {
   if (state.leaseOwner && state.leaseUntil > now) return { ok: false, reason: 'lease' };
   if (state.active < minActive) return { ok: false, reason: 'too-few' };
   if (state.retryAfter && state.retryAfter > now) return { ok: false, reason: 'retry-later' };
-  if (state.lastDreamAt === null || state.changesSince > 0 || state.lastStatus === 'failed') return { ok: true };
+  if (state.pendingUntil > now) return { ok: false, reason: 'pending' };
+  if (needsDream(state)) return { ok: true };
   return { ok: false, reason: 'no-change' };
 }
 
@@ -55,13 +60,13 @@ export function holdsLease(db, owner, now) {
   const s = has(db, 'dream_state') && db.prepare('SELECT lease_owner, lease_until FROM dream_state WHERE id = 1').get();
   return !!s && s.lease_owner === owner && s.lease_until > now;
 }
-/** Settle a run: success resets the change counter, failure schedules a retry; both free the lease. */
-export function finishLease(db, owner, now, status) {
+/** Settle a run: success acknowledges only the snapshot, failure schedules a retry; both free the lease. */
+export function finishLease(db, owner, now, status, remaining, more = false) {
   installDreamTracking(db);
   const s = db.prepare('SELECT lease_owner FROM dream_state WHERE id = 1').get();
   if (s.lease_owner !== owner) return false;
-  if (status === 'failed') db.prepare('UPDATE dream_state SET last_status = ?, retry_after = ?, lease_owner = NULL, lease_until = NULL WHERE id = 1').run(status, now + RETRY_MS);
-  else db.prepare('UPDATE dream_state SET last_dream_at = ?, last_status = ?, retry_after = NULL, changes_since = 0, lease_owner = NULL, lease_until = NULL WHERE id = 1').run(now, status);
+  if (['failed', 'incomplete', 'all-dropped'].includes(status)) db.prepare('UPDATE dream_state SET last_status = ?, retry_after = ?, lease_owner = NULL, lease_until = NULL WHERE id = 1').run(status, now + RETRY_MS);
+  else db.prepare('UPDATE dream_state SET last_dream_at = ?, last_status = ?, retry_after = NULL, changes_since = ?, more_pending = ?, lease_owner = NULL, lease_until = NULL WHERE id = 1').run(now, status, remaining, Number(more));
   return true;
 }
 

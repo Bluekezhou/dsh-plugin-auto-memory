@@ -58,7 +58,7 @@ test('Dream sessions never feed recall; the reminder names its scope', () => {
 test('project Dream merges, rewrites and retires in one checked run, and undo restores every memory', async t => {
   const { store, key, agent, emit, lines, preStep } = setup(t);
   const a1 = save(store, key, 'Install dependencies with pnpm.', ['pnpm'], 'use pnpm to install');
-  const a2 = save(store, key, 'Use pnpm, not npm, for installs.', ['pnpm', 'npm'], 'never npm, only pnpm');
+  const a2 = save(store, key, 'Use pnpm for package installs.', ['pnpm', 'npm'], 'pnpm for packages');
   const c = save(store, key, 'Yesterday we decided to release on Fridays.', ['release'], 'release on Fridays');
   const s = save(store, 'system', 'Answer with the conclusion first.', ['style'], 'conclusion first');
   const d = save(store, key, 'Answer with the conclusion first in this repo.', ['style'], 'conclusion first here');
@@ -69,7 +69,7 @@ test('project Dream merges, rewrites and retires in one checked run, and undo re
   assert.deepEqual(status.references.map(r => r.id), ['sys:' + s.id]);
   assert.ok(status.references[0].readonly);
   // Citing a quote before reading the memory is rejected back to the same agent.
-  const merge = { op: 'merge', targets: [a1.id, a2.id], text: 'Install dependencies with pnpm; never use npm.', tags: ['pnpm'], sources: [{ note: a1.id, quote: 'q1' }, { note: a2.id, quote: 'q1' }] };
+  const merge = { op: 'merge', targets: [a1.id, a2.id], text: 'Use pnpm to install dependencies.', tags: ['pnpm'], sources: [{ note: a1.id, quote: 'q1' }, { note: a2.id, quote: 'q1' }] };
   await assert.rejects(a.call('dream_apply', { summary: 'x', operations: [merge] }), /unread/);
   for (const id of [a1.id, a2.id]) await a.call('read_memory', { id });
   const today = new Date().toLocaleDateString('sv-SE');
@@ -81,7 +81,7 @@ test('project Dream merges, rewrites and retires in one checked run, and undo re
   assert.equal(result.status, 'committed');
   assert.deepEqual(result.results.map(r => r.state), ['applied', 'applied', 'applied']);
   const after = notes(store, key);
-  assert.deepEqual(after.sort(), [`On ${today} we decided to release on Fridays.`, 'Install dependencies with pnpm; never use npm.'].sort());
+  assert.deepEqual(after.sort(), [`On ${today} we decided to release on Fridays.`, 'Use pnpm to install dependencies.'].sort());
   const state = store(key, false, db => readState(db));
   assert.equal(state.changesSince, 0);
   assert.equal(state.leaseOwner, null);
@@ -110,10 +110,12 @@ test('a target changed during the Dream drops only its operation', async t => {
   store(key, true, db => applyCurated(db, { action: 'update', requestId: 'late', messageId: 'late', id: x.id, expectedVersion: 1, text: 'Keep commit messages under 72 characters.', tags: ['git'], sources: [src(99, 'under 72')] }));
   const r = await a.call('dream_apply', { summary: 'Tightened and pruned.', operations: [
     { op: 'rewrite', targets: [x.id], text: 'Keep commit messages brief.', tags: ['git'], reason: 'tighten' },
-    { op: 'retire', targets: [y.id], reason: 'stale' },
+    { op: 'rewrite', targets: [y.id], reason: 'tighten', text: 'Old style note.', tags: ['style'] },
   ] });
   assert.deepEqual(r.results.map(o => [o.state, o.reason]), [['dropped', 'changed'], ['applied', undefined]]);
-  assert.deepEqual(notes(store, key), ['Keep commit messages under 72 characters.']);
+  assert.equal(r.status, 'partially-applied');
+  assert.equal(store(key, false, readState).changesSince, 2);
+  assert.deepEqual(notes(store, key), ['Keep commit messages under 72 characters.', 'Old style note.']);
 });
 
 test('too many rejected submissions end the run as failed and schedule a retry', async t => {
@@ -338,4 +340,74 @@ test('a merge of memories citing one source row succeeds, keeps an unchanged tar
   assert.ok(u.results.every(o => o.state === 'undone'));
   assert.deepEqual(notes(store, key).sort(), ['Note changed by the user.', 'Rule one about testing.', 'Rule two about testing.', 'Station note A.', 'Station note B.']);
   assert.equal(dated(s1.id).created_at, 2000);
+});
+
+test('empty submission acknowledges only the snapshot; missing submission backs off', async t => {
+  const { store, key, agent, emit, preStep } = setup(t);
+  save(store, key, 'First memory text.', ['a'], 'first');
+  const a = agent();
+  await a.call('dream_status', {});
+  save(store, key, 'Second memory text.', ['b'], 'second');
+  assert.equal((await a.call('dream_apply', { summary: 'Checked.', operations: [] })).status, 'no-change');
+  const first = store(key, false, readState);
+  assert.equal(first.changesSince, 1);
+  assert.equal((await preStep(a, [reminder()])).kind, 'enter');
+  await a.call('dream_status', {});
+  await emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
+  const next = store(key, false, readState);
+  assert.equal(next.lastDreamAt, first.lastDreamAt);
+  assert.equal(next.lastStatus, 'incomplete');
+  assert.equal(next.changesSince, 1);
+  assert.equal(next.leaseOwner, null);
+  assert.ok(next.retryAfter > Date.now());
+});
+
+test('fully conflicted submissions are not a successful empty review', async t => {
+  const { store, key, agent } = setup(t);
+  const x = save(store, key, 'Old rule here.', ['a'], 'old rule');
+  const a = agent();
+  await a.call('dream_status', {});
+  store(key, true, db => applyCurated(db, { action: 'update', requestId: 'late', messageId: 'late', id: x.id, expectedVersion: 1, text: 'Updated rule here.', tags: ['a'], sources: [src(99, 'updated')] }));
+  const r = await a.call('dream_apply', { summary: 'Tighten.', operations: [{ op: 'rewrite', targets: [x.id], text: 'Old rule.', tags: ['a'], reason: 'tighten' }] });
+  assert.equal(r.status, 'all-dropped');
+  assert.equal(store(key, false, readState).lastDreamAt, null);
+  assert.ok(store(key, false, readState).retryAfter > Date.now());
+});
+
+test('a full batch can request a later pass without inflating external changes', async t => {
+  const { store, key, agent, preStep } = setup(t);
+  const operations = Array.from({ length: 12 }, (_, i) => {
+    const text = `Rule number ${i}.`;
+    const x = save(store, key, text, ['old'], text);
+    return { op: 'rewrite', targets: [x.id], text, tags: ['new'], reason: 'retag' };
+  });
+  const a = agent();
+  await a.call('dream_status', {});
+  await assert.rejects(a.call('dream_apply', { summary: 'Empty.', operations: [], hasMore: true }), /batch/);
+  const result = await a.call('dream_apply', { summary: 'First batch.', operations, hasMore: true });
+  assert.equal(result.morePending, true);
+  assert.equal(store(key, false, readState).changesSince, 0);
+  const b = agent('session-next');
+  assert.equal((await preStep(b, [reminder()])).kind, 'enter');
+  assert.equal((await b.call('dream_status', {})).state.continuing, true);
+  await b.call('dream_apply', { summary: 'Done.', operations: [] });
+  assert.equal(store(key, false, readState).morePending, false);
+});
+
+test('sensitive edits and stale retirements wait for the owner even in direct project mode', async t => {
+  const { store, key, agent, preStep } = setup(t);
+  const x = save(store, key, '只有用户明确要求时才允许重启服务。', ['服务'], '明确要求才重启服务');
+  const y = save(store, key, 'Old release convention.', ['release'], 'release');
+  const a = agent();
+  await a.call('dream_status', {});
+  const r = await a.call('dream_apply', { summary: 'Review.', operations: [
+    { op: 'rewrite', targets: [x.id], text: '可以在需要时重启服务。', tags: ['服务'], reason: 'tighten' },
+    { op: 'retire', targets: [y.id], reason: 'stale' },
+  ] });
+  assert.deepEqual(r.results.map(o => o.state), ['pending', 'pending']);
+  assert.equal((await preStep(a, [reminder()])).kind, 'reject');
+  assert.equal(notes(store, key).length, 2);
+  await preStep(a, [human()]);
+  await a.call('dream_confirm', { runId: r.runId, accept: [1], decline: [0] });
+  assert.deepEqual(notes(store, key), ['只有用户明确要求时才允许重启服务。']);
 });
