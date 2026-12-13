@@ -105,6 +105,13 @@ export function snapshot(db, { write = true } = {}) {
 /** Library views need all rows; Dream must not even propose protected ones. */
 export function dreamSnapshot(db, { write = true, now = Date.now() } = {}) {
   const notes = snapshot(db, { write });
+  if(has(db,'dream_origins')) {
+    const count=db.prepare('SELECT count(*) AS n FROM dream_origins WHERE note_id=?');
+    for(const n of notes) {
+      const total=count.get(n.id).n;
+      if(total){n.promoted=true;n.evidenceCount=total;}
+    }
+  }
   if (!has(db, 'library_meta')) return notes;
   const blocked = new Set(db.prepare('SELECT * FROM library_meta').all()
     .filter(row => protectedMeta(unpack(row), now)).map(row => row.id));
@@ -130,6 +137,7 @@ export function undated(db, limit = 64) {
     .map(r => ({ id: r.id, version: r.version, source: parse(r.sources, [])[0] })).filter(r => r.source?.sessionId && Number.isSafeInteger(r.source.seq));
 }
 export function setDates(db, dates) {
+  if (!dates.length || !has(db,'curated_versions')) return;
   ensureCreatedAt(db);
   const put = db.prepare('UPDATE curated_versions SET created_at = ? WHERE id = ? AND version = ? AND created_at IS NULL');
   const now = Date.now();
@@ -173,7 +181,7 @@ function savepoint(db, fn) {
  * Ops carry `targets` ({id,version}), and for merge/rewrite `text`, `tags`, `quotes`
  * (resolved {note,index} picks from the targets' current sources).
  */
-export function applyOperations(db, runId, ops, { sessionScoped = false } = {}) {
+export function applyOperations(db, runId, ops, { sessionScoped = false, resolveEvidence } = {}) {
   installForgetTracking(db);
   installDreamTracking(db);
   const by = 'dream:' + runId, messageId = 'dream:' + runId;
@@ -181,6 +189,11 @@ export function applyOperations(db, runId, ops, { sessionScoped = false } = {}) 
     const i = op.index ?? position;
     try {
       return savepoint(db, () => {
+        if (op.op==='promote'||op.op==='reinforce') {
+          const sources=resolveEvidence?.(op);
+          if(!sources?.length)return {...op,state:'dropped',reason:'changed'};
+          return saveEvidence(db,runId,i,op,sources);
+        }
         const rows = op.targets.map(t => current(db, t));
         if (rows.some(r => !r)) return { ...op, state: 'dropped', reason: 'changed' };
         if (op.op === 'retire') { retireRow(db, op.targets[0], rows[0], by); return { ...op, state: 'applied' }; }
@@ -213,6 +226,33 @@ export function applyOperations(db, runId, ops, { sessionScoped = false } = {}) 
       return { ...op, state: 'dropped', reason: ['version_conflict', 'duplicate_target'].includes(error?.code) ? 'changed' : 'error' };
     }
   });
+}
+
+// Never move or delete project facts. Keep the source project, revision and
+// human event in the system transaction alongside the summary and the run.
+function saveEvidence(db,runId,index,op,sources) {
+  db.exec(`CREATE TABLE IF NOT EXISTS dream_origins(
+    note_id TEXT NOT NULL,run_id TEXT NOT NULL,project_key TEXT NOT NULL,origin_id TEXT NOT NULL,
+    origin_version INTEGER NOT NULL,session_id TEXT NOT NULL,seq INTEGER NOT NULL,digest TEXT NOT NULL,
+    PRIMARY KEY(note_id,session_id,seq))`);
+  let after;
+  if(op.op==='promote') {
+    if(retiredTexts(db).has(normalize(op.text)))return {...op,state:'dropped',reason:'retired'};
+    const result=savePromoted(db,runId,index,{...op,sources});
+    if(result.status!=='saved')return {...op,state:'dropped',reason:'duplicate'};
+    after={id:result.id,version:result.version};
+  } else {
+    if(!current(db,op.by))return {...op,state:'dropped',reason:'changed'};
+    after=op.by;
+  }
+  const add=db.prepare('INSERT OR IGNORE INTO dream_origins VALUES(?,?,?,?,?,?,?,?)');
+  let added=0;
+  for(const [i,source] of sources.entries()) {
+    const t=op.targets.find(t=>t.id===op.quotes[i].note);
+    added+=add.run(after.id,runId,t.key,t.ref,t.version,source.sessionId,source.seq,source.sha256).changes;
+  }
+  if(!added)return {...op,state:'dropped',reason:'duplicate'};
+  return {...op,state:'applied',after,added};
 }
 
 /** Write a promoted summary into another partition (the system store) with sources copied from its origin. */
@@ -325,7 +365,13 @@ export function undoOperations(db, runId, ops, { sessionScoped = false } = {}) {
     if (op.state !== 'applied' && op.state !== 'accepted') return;
     try {
       results[i] = savepoint(db, () => {
-        if (op.op === 'retire') {
+        if(op.op==='promote'||op.op==='reinforce') {
+          const row=current(db,op.after);
+          if(!row || (op.op==='promote' && db.prepare('SELECT 1 FROM dream_origins WHERE note_id=? AND run_id<>?').get(op.after.id,runId)))
+            throw Object.assign(Error('changed'),{code:'changed'});
+          if(op.op==='promote')retireRow(db,op.after,row,undoBy);
+          db.prepare('DELETE FROM dream_origins WHERE note_id=? AND run_id=?').run(op.after.id,runId);
+        } else if (op.op === 'retire') {
           if (!restore(db, op.targets[0], by)) throw Object.assign(new Error('changed'), { code: 'changed' });
         } else if (op.op === 'merge') {
           // A kept target never left; only the retired ones come back.

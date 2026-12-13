@@ -172,3 +172,15 @@ test('a target changed after the last reconciliation is checked right before the
   assert.equal(f.schedule.calls.filter(c => c[0] === 'run').length, runs);
   assert.ok(f.lines.some(l => l.includes('"task-repair-failed"')));
 });
+
+test('first global candidate makes the empty system store eligible without enabling automation',async t=>{
+  const f=fixture(t,{config:{enabled:false}});
+  const r=save(f.store,f.key,'每个项目都默认使用中文说明。');
+  assert.deepEqual(f.scheduler.partitions(),[]);
+  f.store(f.key,true,db=>{
+    db.exec('CREATE TABLE system_candidates(id TEXT,version INTEGER,explicit_global INTEGER,source_seq INTEGER)');
+    db.prepare('INSERT INTO system_candidates VALUES(?,?,1,?)').run(r.id,r.version,counter);
+  });
+  assert.deepEqual(f.scheduler.partitions().map(p=>p.key),['system']);
+  assert.deepEqual(f.schedule.calls,[]);
+});

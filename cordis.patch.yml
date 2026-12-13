@@ -48,11 +48,11 @@
                 the recorded date, tighten verbose notes, fix tags; never change a rule's meaning or add facts that the
                 quotes do not support. Prune: retire duplicates, notes superseded by a later rule, and notes that were
                 only true for a past moment; when a project memory repeats a read-only system memory, retire it as its
-                duplicate; suggest promote only for a preference that clearly applies to every project. Then call
+                duplicate; only in a system Dream promote a stable cross-project preference or reinforce its evidence. Preserve the project notes. Read every source, compare conflicts, never infer authorization. Then call
                 dream_apply exactly once, with an empty list if nothing should change. If more than operationBudget operations are needed,
                 fill the current operationBudget with the most valuable items, set hasMore: true and leave the rest for a future run. A rejection names the operation
                 and the rule to fix: correct only that and call again. Finish with a short report in the user's
-                language: what changed, what waits for confirmation, and how to undo; report skipped or deferred work; only call the
+                language: what changed, what was skipped, and how to undo; report skipped or deferred work; only call the
                 memories already tight after an explicit no-change result. When the user later confirms, declines or asks to undo in this
                 conversation, use dream_confirm or dream_undo with the runId; never confirm on your own.
           - id: memory-dreamer-executor

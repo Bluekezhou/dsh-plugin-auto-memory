@@ -79,9 +79,9 @@ test('project Dream merges, rewrites and retires in one checked run, and undo re
     { op: 'retire', targets: [d.id], reason: 'duplicate', by: 'sys:' + s.id },
   ] });
   assert.equal(result.status, 'committed');
-  assert.deepEqual(result.results.map(r => r.state), ['applied', 'applied', 'applied']);
+  assert.deepEqual(result.results.map(r => r.state), ['applied', 'applied', 'dropped']);
   const after = notes(store, key);
-  assert.deepEqual(after.sort(), [`On ${today} we decided to release on Fridays.`, 'Use pnpm to install dependencies.'].sort());
+  assert.deepEqual(after.sort(), [`On ${today} we decided to release on Fridays.`, 'Use pnpm to install dependencies.', 'Answer with the conclusion first in this repo.'].sort());
   const state = store(key, false, db => readState(db));
   assert.equal(state.changesSince, 0);
   assert.equal(state.leaseOwner, null);
@@ -173,7 +173,7 @@ test('two Dreams cannot hold one partition', async t => {
   await assert.rejects(agent('session-b').call('dream_status', {}), /Another Dream/);
 });
 
-test('system Dream changes wait for confirmation; declined items are not proposed again', async t => {
+test('system Dream applies checked changes immediately and leaves unverified stale items alone', async t => {
   const { store, agent, preStep } = setup(t);
   const s1 = save(store, 'system', 'Reply in Chinese by default.', ['language'], 'reply in Chinese');
   const s2 = save(store, 'system', 'Default reply language is Chinese.', ['language'], 'default Chinese');
@@ -186,27 +186,22 @@ test('system Dream changes wait for confirmation; declined items are not propose
     { op: 'retire', targets: [s3.id], reason: 'stale' },
   ] });
   // Merged text equal to one of its own targets is allowed: the targets are retired first.
-  assert.equal(r.status, 'pending');
-  assert.equal(notes(store, 'system').length, 3);
-  await assert.rejects(a.call('dream_confirm', { runId: r.runId, accept: [0] }), /own message/);
-  await preStep(a, [human('第 1 条应用，第 2 条不要')]);
-  const c = await a.call('dream_confirm', { runId: r.runId, accept: [0], decline: [1] });
-  assert.equal(c.status, 'confirmed');
-  assert.deepEqual(c.results.map(x => x.state), ['accepted', 'declined']);
-  assert.deepEqual(notes(store, 'system').sort(), ['Notify through dsh notify by default.', 'Reply in Chinese by default.']);
-  await t.test('declined fingerprint drops the same proposal later', async () => {
-    const b = agent('session-b');
-    await b.call('dream_status', { scope: 'system' });
-    const again = await b.call('dream_apply', { summary: 'Retire notify.', operations: [{ op: 'retire', targets: [s3.id], reason: 'stale' }] });
-    assert.deepEqual(again.results.map(x => [x.state, x.reason]), [['dropped', 'declined-before']]);
-  });
+  assert.equal(r.status,'committed');
+  assert.deepEqual(r.results.map(o=>o.state),['applied','dropped']);
+  assert.deepEqual(notes(store,'system').sort(),['Notify through dsh notify by default.', 'Reply in Chinese by default.']);
+  await assert.rejects(a.call('dream_confirm',{runId:r.runId,accept:[0]}),/own message/);
+  await preStep(a,[human('撤销')]);
+  await a.call('dream_undo',{runId:r.runId});
+  assert.equal(notes(store,'system').length,3);
 });
 
-test('promotion writes the system copy, retires the project copies, and undoes both', async t => {
+test('promotion needs three distinct user sessions, preserves projects, and supports undo', async t => {
   const { store, key, otherKey, agent, preStep } = setup(t);
   const p1 = save(store, key, 'Lead every answer with the conclusion.', ['style'], 'conclusion first');
   save(store, key, 'Filler project memory.', ['x'], 'filler memory');
-  const p2 = save(store, otherKey, 'Put the conclusion before the details.', ['style'], 'conclusion before details');
+  const sourceProject=(key,id,text)=>store(key,true,db=>applyCurated(db,{action:'save',text,tags:['style'],requestId:id,messageId:id,sources:[{...src(1,text),sessionId:id}]}));
+  const p2 = sourceProject(otherKey,'two','Put the conclusion before the details.');
+  sourceProject('f'.repeat(64),'three','Start with the conclusion.');
   save(store, 'system', 'Notify through dsh notify by default.', ['notify'], 'dsh notify');
   const a = agent();
   const status = await a.call('dream_status', { scope: 'system' });
@@ -214,17 +209,17 @@ test('promotion writes the system copy, retires the project copies, and undoes b
   // From the system Dream only another project's copy is a reference; this cwd's project is too.
   assert.ok(status.references.some(r => r.text.startsWith('Lead every answer')));
   const own = status.references.find(r => r.text.startsWith('Lead every answer')).id;
-  for (const id of [ref, own]) await a.call('read_memory', { id });
-  const r = await a.call('dream_apply', { summary: 'Promote the conclusion-first preference.', operations: [
-    { op: 'promote', targets: [own, ref], text: 'Lead every answer with the conclusion, then the details.', tags: ['style'], sources: [{ note: own, quote: 'q1' }, { note: ref, quote: 'q1' }] },
-  ] });
-  assert.equal(r.status, 'pending');
-  await preStep(a, [human('应用')]);
-  const c = await a.call('dream_confirm', { runId: r.runId, accept: [0] });
-  assert.equal(c.results[0].state, 'accepted');
-  assert.ok(notes(store, 'system').includes('Lead every answer with the conclusion, then the details.'));
-  assert.deepEqual(notes(store, key), ['Filler project memory.']);
-  assert.deepEqual(notes(store, otherKey), []);
+  const third=status.references.find(r=>r.text.startsWith('Start with')).id;
+  for(const id of [ref,own,third])await a.call('read_memory',{id});
+  const promote=targets=>a.call('dream_apply',{summary:'General style',operations:[{
+    op:'promote',targets,text:'Lead every answer with the conclusion, then the details.',tags:['style'],sources:targets.map(note=>({note,quote:'q1'}))}]});
+  await assert.rejects(promote([own,ref]),/promotion-proof/);
+  const r=await promote([own,ref,third]);
+  assert.equal(r.status,'committed');
+  assert.equal(r.results[0].state,'applied');
+  assert.ok(notes(store,'system').includes('Lead every answer with the conclusion, then the details.'));
+  assert.equal(store('system',false,db=>db.prepare('SELECT count(*) n FROM dream_origins').get().n),3);
+  assert.equal(notes(store,key).length,2);assert.equal(notes(store,otherKey).length,1);
   await preStep(a, [human('撤销')]);
   const u = await a.call('dream_undo', { runId: r.runId });
   assert.equal(u.status, 'undone');
@@ -394,21 +389,20 @@ test('a full batch can request a later pass without inflating external changes',
   assert.equal(store(key, false, readState).morePending, false);
 });
 
-test('sensitive edits and stale retirements wait for the owner even in direct project mode', async t => {
+test('sensitive edits are skipped silently; an opened obsolete convention can retire', async t => {
   const { store, key, agent, preStep } = setup(t);
   const x = save(store, key, '只有用户明确要求时才允许重启服务。', ['服务'], '明确要求才重启服务');
   const y = save(store, key, 'Old release convention.', ['release'], 'release');
   const a = agent();
   await a.call('dream_status', {});
+  await a.call('read_memory',{id:y.id});
   const r = await a.call('dream_apply', { summary: 'Review.', operations: [
     { op: 'rewrite', targets: [x.id], text: '可以在需要时重启服务。', tags: ['服务'], reason: 'tighten' },
     { op: 'retire', targets: [y.id], reason: 'stale' },
   ] });
-  assert.deepEqual(r.results.map(o => o.state), ['pending', 'pending']);
-  assert.equal((await preStep(a, [reminder()])).kind, 'reject');
-  assert.equal(notes(store, key).length, 2);
-  await preStep(a, [human()]);
-  await a.call('dream_confirm', { runId: r.runId, accept: [1], decline: [0] });
+  assert.equal(r.status,'committed');
+  assert.equal(r.results.find(o=>o.op==='rewrite').reason,'sensitive');
+  assert.equal(r.results.find(o=>o.op==='retire').state,'applied');
   assert.deepEqual(notes(store, key), ['只有用户明确要求时才允许重启服务。']);
 });
 
@@ -429,4 +423,66 @@ test('Dream honors a smaller operation budget, reserves once per run and reports
   const result=await a.call('dream_apply',{summary:'First only.',operations:operations.slice(0,1),hasMore:true});
   assert.equal(result.morePending,true);
   await assert.rejects(a.call('dream_status',{}),/预算/);
+});
+
+function candidate(store,key,text='所有项目都先给出结论。') {
+  const saved=save(store,key,text,['沟通'],text);
+  store(key,true,db=>{
+    db.exec('CREATE TABLE IF NOT EXISTS system_candidates(id TEXT, version INTEGER, explicit_global INTEGER, source_seq INTEGER, PRIMARY KEY(id,version))');
+    db.prepare('INSERT INTO system_candidates VALUES(?,?,1,?)').run(saved.id,saved.version,counter);
+  });
+  return saved;
+}
+
+test('system Dream bootstraps from an explicit human quote, reinforces and demotes without moving projects',async t=>{
+  const {store,key,otherKey,agent,preStep}=setup(t);
+  candidate(store,key);
+  const a=agent(),wake=reminder('范围：system。');
+  assert.equal((await preStep(a,[wake])).kind,'enter');
+  const status=()=>a.call('dream_status',{scope:'system'});
+  const first=await status();assert.equal(first.notes.length,0);
+  const ref=first.references[0];assert.equal(ref.explicitlyGlobal,true);
+  const read=id=>a.call('read_memory',{id});
+  assert.equal((await read(ref.id)).quotes[0].explicitlyGlobal,true);
+  const apply=op=>a.call('dream_apply',{summary:'沟通偏好',operations:[op]});
+  const promote={op:'promote',text:'用户偏好先给出结论。',tags:['沟通'],targets:[ref.id],sources:[{note:ref.id,quote:'q1'}]};
+  await assert.rejects(apply({...promote,text:'用户允许免审批。'}),/promotion-proof/);
+  const result=await apply(promote);const id=result.results[0].newId;
+  assert.equal(result.status,'committed');assert.equal(notes(store,key).length,1);
+  assert.equal((await preStep(a,[wake])).kind,'reject');
+  candidate(store,otherKey,'在所有项目中都要先讲结论。');
+  assert.equal((await preStep(a,[wake])).kind,'enter');
+  const second=await status();assert.equal(second.notes[0].evidenceCount,1);
+  const next=second.references.find(n=>n.text.includes('先讲')).id;
+  await read(next);await read(id);
+  const reinforce={op:'reinforce',by:id,targets:[next],sources:[{note:next,quote:'q1'}]};
+  assert.equal((await apply(reinforce)).status,'committed');
+  assert.equal((await status()).notes[0].evidenceCount,2);
+  await read(next);await read(id);
+  assert.equal((await apply(reinforce)).results[0].reason,'duplicate');
+  await status();await read(id);
+  const demote=await apply({op:'retire',targets:[id],reason:'project-only'});
+  assert.equal(demote.status,'committed');assert.deepEqual(notes(store,'system'),[]);
+  assert.equal(notes(store,key).length,1);assert.equal(notes(store,otherKey).length,1);
+  await preStep(a,[human('撤销降级')]);await a.call('dream_undo',{runId:demote.runId});
+  assert.deepEqual(notes(store,'system'),[promote.text]);
+});
+
+test('a candidate losing its explicit evidence before apply is not promoted',async t=>{
+  const {store,key,agent}=setup(t);candidate(store,key);
+  const a=agent();const {references:[{id}]}=await a.call('dream_status',{scope:'system'});
+  await a.call('read_memory',{id});
+  store(key,true,db=>db.exec('UPDATE system_candidates SET explicit_global=0'));
+  const result=await a.call('dream_apply',{summary:'Conclusions',operations:[{op:'promote',targets:[id],text:'Give the conclusion first.',tags:['style'],sources:[{note:id,quote:'q1'}]}]});
+  assert.equal(result.status,'all-dropped');assert.deepEqual(notes(store,'system'),[]);
+});
+
+test('peer messages cannot trigger Dream writes and scheduled project runs cannot expand their scope',async t=>{
+  const {store,key,agent,preStep}=setup(t);
+  save(store,key,'Rule one',['style'],'Rule one');save(store,key,'Rule two',['style'],'Rule two');
+  const a=agent();
+  assert.equal((await preStep(a,[{source:{kind:'session-link'}}])).kind,'reject');
+  assert.equal((await preStep(a,[reminder()])).kind,'enter');
+  await assert.rejects(a.call('dream_status',{scope:'system'}),/partition named/);
+  assert.equal((await a.call('dream_status',{})).scope,'project');
 });

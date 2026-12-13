@@ -9,16 +9,20 @@ test('missing or malformed Dream settings fall back to the safe defaults', () =>
   assert.equal(readDream({ payload: { DREAM: { enabled: 'yes', minHours: 1, cadence: 'hourly', confirm: 'x', tasks: [] } } }).config.enabled, false, 'auto-dream is off until the owner turns it on');
   const saved = readDream({ payload: { DREAM: { enabled: true, minHours: 48, minSessions: 3, cadence: 'daily', confirm: { project: true, system: false }, snoozeUntil: 5,
     tasks: { system: { id: 'schedule-1', scope: 'system', title: 't' }, ['z'.repeat(64)]: { id: 'bad key' }, abc: { id: 'x' }, ['a'.repeat(64)]: { id: 'schedule-2', cwd: '/p', removed: true } } } } });
-  assert.deepEqual(saved.config, { enabled: true, minHours: 48, minSessions: 3, cadence: 'daily', confirm: { project: true, system: false }, snoozeUntil: 5 });
+  assert.deepEqual(saved.config, { enabled: true, minHours: 48, minSessions: 3, cadence: 'daily', snoozeUntil: 5 });
   assert.deepEqual(saved.tasks, { system: { id: 'schedule-1', scope: 'system', title: 't' }, ['a'.repeat(64)]: { id: 'schedule-2', scope: 'project', title: '', cwd: '/p', removed: true } });
 });
 
-test('a settings update is validated as a whole and maps onto the two confirmation switches', () => {
-  assert.deepEqual(parseDreamUpdate({ enabled: true, minHours: 12, minSessions: 8, cadence: 'off', confirmProject: true, confirmSystem: false }),
-    { enabled: true, minHours: 12, minSessions: 8, cadence: 'off', confirmProject: true, confirmSystem: false });
-  for (const bad of [null, {}, { enabled: 1 }, { minHours: 5 }, { minSessions: 51 }, { cadence: 'hourly' }, { tasks: {} }, { snoozeUntil: 9 }]) assert.equal(parseDreamUpdate(bad), null);
-  const next = withDreamUpdate(DREAM_DEFAULTS, { enabled: true, confirmProject: true });
-  assert.deepEqual(next, { ...DREAM_DEFAULTS, enabled: true, confirm: { project: true, system: true } });
+test('legacy confirmation settings never enable Dream, and new settings reject them atomically', () => {
+  for (const enabled of [undefined, null, false, 1, 'true']) {
+    const raw = { enabled, confirm: { project: false, system: false } };
+    assert.deepEqual(readDream({ payload: { DREAM: raw } }).config, DREAM_DEFAULTS);
+  }
+  const update = { enabled: true, minHours: 12, minSessions: 8, cadence: 'off' };
+  assert.deepEqual(parseDreamUpdate(update), update);
+  for (const bad of [null, {}, { enabled: 1 }, { minHours: 5 }, { minSessions: 51 }, { cadence: 'hourly' }, { tasks: {} }, { snoozeUntil: 9 },
+    { enabled: true, confirmProject: true }, { confirmSystem: false }, { confirm: {} }]) assert.equal(parseDreamUpdate(bad), null);
+  assert.deepEqual(withDreamUpdate(DREAM_DEFAULTS, update), { ...DREAM_DEFAULTS, ...update });
 });
 
 test('Dream settings share the model record: writing one keeps the other readable', async () => {

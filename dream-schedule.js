@@ -1,3 +1,4 @@
+import {systemGateState} from './dream-evidence.js';
 import { DREAM_PRESET, isDreamSession, projectKey, scopeKeys } from './scopes.js';
 import { KEY_PATTERN } from './dream-settings.js';
 import { needsDream, readState } from './dream-store.js';
@@ -54,7 +55,8 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
       return (ctx.get?.('workspaceRegistry')?.list?.() ?? []).map(w => ({ cwd: w.path, title: String(w.title ?? ''), key: projectKey(w.path) })).filter(w => w.key);
     } catch { return []; }
   };
-  const activeOf = key => (store(key, false, db => readState(db)) ?? { active: 0 }).active;
+  const stateOf = key => key==='system'?systemGateState(store,listKeys,now()):store(key,false,db=>readState(db));
+  const activeOf = key => stateOf(key)?.active??0;
   const archived = () => new Set(ctx.get?.('workspaceRegistry')?.archivedSessionIds ?? []);
 
   /** Partitions with enough memories to be worth a Dream. */
@@ -175,7 +177,7 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
       for (const [scope, key] of [['project', keys.project], ['system', 'system']]) {
         if (now() - (scanned.get(key) ?? 0) < SCAN_MS) continue;
         scanned.set(key, now());
-        const state = store(key, false, db => readState(db));
+        const state = stateOf(key);
         if (!state || (features && !features.policy.shouldDream(state))) continue;
         const since = state.lastDreamAt ?? 0, fresh = countNew(rows, since, scope === 'project' ? key : undefined, gone);
         const gate = triggerGate({ state, sessions: fresh, config, now: now() });

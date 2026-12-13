@@ -65,13 +65,7 @@ export async function apply(ctx) {
   installTaskWeb(ctx,tasks);
   const deliver = tasks.deliver;
   // Before registerMemory: its session listener must already see Dream sessions as excluded.
-  const dream=installDream(ctx,{features,store:storage.store,listKeys:storage.listKeys,
-    config:async()=> (await readDreamSettings(ctx)).config,
-    // The Feishu plugin offers the owner text only: the decision itself is made on the web.
-    onPending:({view})=>{const send=ctx.get?.('feishuOwnerMessenger')?.sendOwnerText;if(typeof send!=='function'||!view.items.length)return;
-      const labels={merge:'合并',rewrite:'改写',retire:'撤回',promote:'升为系统记忆'};
-      const lines=view.items.slice(0,8).map(i=>`${i.index+1}. ${labels[i.op]??i.op}${i.text?'：'+i.text:''}`);
-      void Promise.resolve(send(`【${view.scope==='system'?'系统记忆':'项目记忆'}整理】有 ${view.items.length} 项等待确认${view.expiresAt?'，'+view.expiresAt+' 前有效':''}。请在网页的「工作区记忆 → 记忆整理」或整理会话中确认。\n${lines.join('\n')}`)).catch(()=>{});}});
+  const dream=installDream(ctx,{features,store:storage.store,listKeys:storage.listKeys});
   const reader = registerMemory(ctx, null, recallJev, stage=>getModelOptions(ctx,stage), {
     features, deliver, tasks, taskUI:tasks.publish, sessionReader:createSessionReader, analysisSink:line=>console.info(line),
     enabled:async()=> (await getModelOptions(ctx,'TAG')).mode==='follow',
@@ -175,17 +169,18 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
         }
         const scope=result.scope, scopeSource=result.scopeSource;
         const autoMemo=result.autoMemo===true && result.action==='maintain' && scope==='session' && scopeSource==='default' && originalMode==='standard';
-        if(result.autoMemo && !autoMemo)return;
+        const autoProject=result.autoProject===true && result.action==='maintain' && ['project','system'].includes(scope) && scopeSource==='explicit' && originalMode==='standard';
+        if((result.autoMemo && !autoMemo)||(result.autoProject && !autoProject))return;
         if(!['session','project','system'].includes(scope) || !['default','explicit','confirmed'].includes(scopeSource) || (scopeSource==='default'&&scope!=='project'&&!autoMemo))return;
         const original=origin?.event??event, input=origin?.text??text, replyId=origin?.replyId??mid;
         if(result.action==='maintain'){
           try{
-            const consumed=await sidecar(session,original,input,key,{action:'maintain',classified:true,scope,scopeSource,autoMemo,isCurrent:current,replyId,minSeq:privacyFloor.get(session)??0,evidence:snapshots.get(original)});
-            if(!autoMemo && !consumed && current()){
+            const consumed=await sidecar(session,original,input,key,{action:'maintain',classified:true,scope,scopeSource,autoMemo,autoProject,isCurrent:current,replyId,minSeq:privacyFloor.get(session)??0,evidence:snapshots.get(original)});
+            if(!autoMemo && !autoProject && !consumed && current()){
               analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'policy-blocked'});
               await deliver(session,replyId,'未保存：本条消息未通过记忆提取的本地检查。');
             }
-          }catch{analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'handoff-error'});if(!autoMemo && current())await deliver(session,replyId,'本次记忆维护失败，未能确认保存结果。');}
+          }catch{analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'handoff-error'});if(!autoMemo && !autoProject && current())await deliver(session,replyId,'本次记忆维护失败，未能确认保存结果。');}
         }else if(result.action==='lookup'){
           // A question is answered by the main agent from auto-recall, never by a card.
           // The literal search only records diagnostics; nothing is delivered to the UI.

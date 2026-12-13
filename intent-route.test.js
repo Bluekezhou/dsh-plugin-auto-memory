@@ -37,12 +37,12 @@ test('automatic maintenance forwards context but never inherits a topic or opens
   result=auto;assert.deepEqual(await route({...input,addressed:true}),{action:'none'});assert.equal(seen.at(-1).activeMemos,undefined);
 });
 
-test('a probable durable statement becomes a save prompt in any resolved tier',async()=>{
+test('weak durable signals never trigger a save prompt in any tier',async()=>{
   let metrics;const route=createIntentRouter({optionsFor:async()=>({}),classifier:async(_,o)=>{o.onAnalysis(metrics);return {action:'ambiguous'};}});
   const scores={maintain:.66,forget:.03,lookup:.12,none:.35};
-  for(const [scopeScores,tier] of [[{session:.02,project:.05,system:.04,unspecified:.92},{scope:'project',scopeSource:'default'}],[{session:.90,project:.05,system:.04,unspecified:.10},{scope:'session',scopeSource:'explicit'}],[{session:.40,project:.42,system:.20,unspecified:.45},{}]]){
+  for(const [scopeScores] of [[{session:.02,project:.05,system:.04,unspecified:.92},{scope:'project',scopeSource:'default'}],[{session:.90,project:.05,system:.04,unspecified:.10},{scope:'session',scopeSource:'explicit'}],[{session:.40,project:.42,system:.20,unspecified:.45},{}]]){
     metrics={scores,scopeScores,reason:'below_threshold'};
-    assert.deepEqual(await route({text:'以后发布前都要跑测试'}),{action:'confirm-maintenance',...tier});
+    assert.deepEqual(await route({text:'以后发布前都要跑测试'}),{action:'none'});
   }
   metrics={scores:{...scores,none:.70},scopeScores:{session:.02,project:.05,system:.04,unspecified:.92},reason:'close_scores'};
   assert.deepEqual(await route({text:'以后发布前都要跑测试'}),{action:'none'});

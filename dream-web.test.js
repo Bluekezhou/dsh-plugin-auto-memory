@@ -10,6 +10,7 @@ import { createDreamScheduler } from './dream-schedule.js';
 import { createStorage } from './storage-health.js';
 import { applyCurated } from './curated-store.js';
 import { projectKey, DREAM_PRESET } from './scopes.js';
+import { newRunId, saveRun, applyOperations } from './dream-store.js';
 import { readDream } from './dream-settings.js';
 
 const path = '/api/auto-memory/dream';
@@ -72,53 +73,45 @@ test('the Dream route is owner-only and refuses writes without the browser origi
   assert.equal((await f.request('POST', '', { action: 'snooze', hours: 24 }, { 'x-auto-memory-dream': null })).status, 403);
   assert.equal((await f.request('POST', '', { action: 'snooze', hours: 24 }, { origin: 'http://evil.example' })).status, 403);
   assert.equal((await f.request('PUT')).status, 405);
+  for (const field of ['confirmProject', 'confirmSystem']) {
+    assert.equal((await f.json('POST', '', { action:'config', enabled:true, [field]:false })).status, 400);
+  }
   const read = await f.json('GET');
   assert.equal(read.cache, 'no-store');
-  assert.deepEqual(read.body.config, { enabled: false, minHours: 24, minSessions: 5, cadence: 'weekly', confirm: { project: false, system: true } });
+  assert.deepEqual(read.body.config, { enabled: false, minHours: 24, minSessions: 5, cadence: 'weekly' });
 });
 
-test('settings create the tasks; a pending system Dream is confirmed, undone and noticed from the web', async t => {
+test('settings create tasks; new system changes apply silently and remain undoable', async t => {
   const f = await fixture(t), key = f.key;
   const s1 = save(f.store, 'system', 'Reply in Chinese by default.'), s2 = save(f.store, 'system', 'Notify through dsh notify.');
   const p1 = save(f.store, key, 'Yesterday we chose Friday releases.'), p2 = save(f.store, key, 'Use pnpm here.');
   // Enabling auto-dream creates one task per partition with enough memories.
-  const saved = await f.json('POST', '', { action: 'config', enabled: true, minSessions: 3, confirmProject: true });
+  const saved = await f.json('POST', '', { action: 'config', enabled: true, minSessions: 3 });
   assert.equal(saved.status, 200);
-  assert.equal(saved.body.config.enabled, true); assert.equal(saved.body.config.minSessions, 3); assert.equal(saved.body.config.confirm.project, true);
+  assert.equal(saved.body.config.enabled, true); assert.equal(saved.body.config.minSessions, 3); assert.equal('confirm' in saved.body.config, false);
   assert.deepEqual(saved.body.tasks.map(x => [x.scope, x.title, x.status, x.active]).sort(), [['project', '整理记忆 · P', 'active', 2], ['system', '整理记忆 · 系统', 'active', 2]]);
   for (const bad of [{ action: 'config', enabled: 'yes' }, { action: 'config', tasks: {} }, { action: 'explode' }, { action: 'confirm', key: 'nope' }, { action: 'snooze', hours: 500 }]) assert.equal((await f.json('POST', '', bad)).status, 400);
-  // A system Dream leaves a list that waits for the owner; the conversation is told in texts.
   const a = f.dreamer('dream-sys', 'system');
-  const status = await a.call('dream_status', { scope: 'system' });
-  assert.match(status.confirmation, /confirm/);
+  await a.call('dream_status', { scope: 'system' });
   await a.call('read_memory', { id: s1.id }); await a.call('read_memory', { id: s2.id });
   const applied = await a.call('dream_apply', { summary: 'Merge the language rules.', operations: [
     { op: 'merge', targets: [s1.id, s2.id], text: 'Reply in Chinese and notify through dsh notify.', tags: ['t'], sources: [{ note: s1.id, quote: 'q1' }, { note: s2.id, quote: 'q1' }] } ] });
-  assert.equal(applied.status, 'pending');
-  assert.deepEqual(notes(f.store, 'system'), ['Reply in Chinese by default.', 'Notify through dsh notify.'], 'nothing changed before the decision');
-  f.setAgent('biz', { id: 'biz', header: { cwd: f.cwd } });
-  const dock = (await f.json('GET', '?sessionId=biz')).body;
-  assert.equal(dock.pending.key, 'system'); assert.equal(dock.snoozed, undefined);
-  assert.deepEqual(dock.pending.items.map(i => [i.op, i.before, i.text]), [['merge', ['Reply in Chinese by default.', 'Notify through dsh notify.'], 'Reply in Chinese and notify through dsh notify.']]);
+  assert.equal(applied.status, 'committed');
+  assert.deepEqual((await f.json('GET', '?sessionId=biz')).body, {});
   assert.equal((await f.json('GET', '?sessionId=biz&x=1')).status, 400);
-  f.setAgent('dream-sys', a.session);
-  assert.deepEqual((await f.json('GET', '?sessionId=dream-sys')).body, {}, 'a Dream session shows no cards');
-  const listed = (await f.json('GET')).body;
-  assert.equal(listed.pending.length, 1); assert.equal(listed.runs.length, 0);
-  // Declining and accepting chosen items happens host-side, never through the model.
-  const done = await f.json('POST', '', { action: 'confirm', key: 'system', runId: applied.runId, accept: [0] });
-  assert.equal(done.body.status, 'confirmed');
+  assert.equal((await f.json('GET', '?other=biz')).status, 400);
+  assert.deepEqual((await f.json('GET')).body.pending, []);
   assert.deepEqual(notes(f.store, 'system'), ['Reply in Chinese and notify through dsh notify.']);
   const run = (await f.json('GET')).body.runs.find(r => r.runId === applied.runId);
-  assert.equal(run.undoable, true); assert.deepEqual(run.counts, { merge: 1, rewrite: 0, retire: 0, promote: 0 });
-  assert.equal((await f.json('POST', '', { action: 'confirm', key: 'system', runId: applied.runId, accept: [0] })).body.status, 'confirmed', 'a settled list is not applied twice');
+  assert.equal(run.undoable, true); assert.deepEqual(run.counts, { merge: 1, rewrite: 0, retire: 0, promote: 0, reinforce: 0 });
+  assert.equal((await f.json('POST', '', { action: 'confirm', key: 'system', runId: applied.runId, accept: [0] })).body.status, 'committed', 'a settled run is not applied twice');
   assert.equal((await f.json('POST', '', { action: 'undo', key: 'system', runId: 'd_000000000000000000' })).status, 404);
   assert.equal((await f.json('POST', '', { action: 'undo', key: 'system', runId: applied.runId })).body.status, 'undone');
   assert.deepEqual(notes(f.store, 'system').sort(), ['Notify through dsh notify.', 'Reply in Chinese by default.']);
   assert.equal((await f.json('GET')).body.runs.find(r => r.runId === applied.runId).undoable, false);
 });
 
-test('a committed project Dream is announced once in its conversations; snooze, run and restore are owner actions', async t => {
+test('a committed project Dream appears only in settings; run and restore remain owner actions', async t => {
   const f = await fixture(t), key = f.key;
   const p1 = save(f.store, key, 'Yesterday we chose Friday releases.'), p2 = save(f.store, key, 'Use pnpm here.'), p3 = save(f.store, key, 'Keep commits small.');
   f.setAgent('biz', { id: 'biz', header: { cwd: f.cwd } });
@@ -129,10 +122,9 @@ test('a committed project Dream is announced once in its conversations; snooze, 
     { op: 'rewrite', targets: [p1.id], text: 'On 2026-12-05 we chose Friday releases.', tags: ['t'], reason: 'absolute-date' },
     { op: 'rewrite', targets: [p2.id], reason: 'retag', text: 'Use pnpm here.', tags: ['pnpm'] } ] });
   assert.equal(applied.status, 'committed', 'project changes apply at once by default');
-  const dock = (await f.json('GET', '?sessionId=biz')).body;
-  assert.equal(dock.notice.runId, applied.runId); assert.deepEqual(dock.notice.counts, { merge: 0, rewrite: 2, retire: 0, promote: 0 });
-  assert.equal((await f.json('POST', '', { action: 'ack', key, runId: applied.runId })).status, 200);
-  assert.equal((await f.json('GET', '?sessionId=biz')).body.notice, undefined, 'acknowledged notices do not return');
+  assert.deepEqual((await f.json('GET', '?sessionId=biz')).body, {});
+  const run = (await f.json('GET')).body.runs.find(r => r.runId === applied.runId);
+  assert.deepEqual(run.counts, { merge: 0, rewrite: 2, retire: 0, promote: 0, reinforce: 0 });
   // A manual run and a restored task go through the schedule; a removed task reports why it cannot run.
   assert.equal((await f.json('POST', '', { action: 'run', key })).body.code, 'no-task');
   await f.json('POST', '', { action: 'config', enabled: true });
@@ -140,7 +132,7 @@ test('a committed project Dream is announced once in its conversations; snooze, 
   const registry = () => f.json('GET').then(r => r.body.tasks.find(x => x.key === key));
   assert.equal((await registry()).managed, true);
   assert.equal((await f.json('POST', '', { action: 'snooze', hours: 24 })).status, 200);
-  assert.deepEqual((await f.json('GET', '?sessionId=biz')).body, { snoozed: true }, 'a snoozed list is not shown either');
+  assert.deepEqual((await f.json('GET', '?sessionId=biz')).body, {}, 'legacy snooze has no visible effect');
   assert.equal((await f.json('POST', '', { action: 'restore', key })).status, 200);
   assert.equal((await registry()).managed, true);
   assert.equal(f.calls.length, 1);
@@ -148,17 +140,38 @@ test('a committed project Dream is announced once in its conversations; snooze, 
   assert.ok(p2.id && p3.id);
 });
 
-test('a mixed pending batch exposes undo for applied changes and closes pending review', async t => {
+test('legacy pending system changes can only be reviewed in settings, even with automatic runs off', async t => {
+  const f = await fixture(t), key = 'system', runId = newRunId(), now = Date.now();
+  const text = 'Use a short introduction.', note = save(f.store, key, text);
+  f.store(key, true, db => saveRun(db, { id:runId, scope:key, sessionId:'legacy', trigger:'manual', startedAt:now,
+    finishedAt:now, expiresAt:now+86400000, status:'pending', operations:[{ op:'rewrite', state:'pending',
+      targets:[{ id:note.id, version:note.version, text }], text:'Keep introductions brief.', tags:['intro'], reason:'tighten' }] }));
+  f.setAgent('biz', { id:'biz', header:{ cwd:f.cwd } });
+  assert.deepEqual((await f.json('GET', '?sessionId=biz')).body, {});
+  const listed = (await f.json('GET')).body;
+  assert.equal(listed.config.enabled, false);
+  assert.equal(listed.runs.length, 0);
+  assert.deepEqual(listed.pending.map(r => [r.key, r.runId, r.items[0].before]), [[key, runId, [text]]]);
+  assert.deepEqual(notes(f.store, key), [text]);
+  const decision = { action:'confirm', key, runId, accept:[0] };
+  assert.equal((await f.json('POST', '', decision)).body.status, 'confirmed');
+  assert.equal((await f.json('POST', '', decision)).body.status, 'confirmed');
+  assert.deepEqual(notes(f.store, key), ['Keep introductions brief.']);
+  assert.deepEqual((await f.json('GET')).body.pending, []);
+  assert.equal((await f.json('POST', '', { action:'undo', key, runId })).body.status, 'undone');
+  assert.deepEqual(notes(f.store, key), [text]);
+});
+
+test('a legacy mixed pending batch exposes undo for applied changes and closes pending review', async t => {
   const f = await fixture(t), key = f.key;
   const x = save(f.store, key, 'Keep release notes concise.');
   const y = save(f.store, key, 'Release on Fridays.');
-  const a = f.dreamer('dream-mixed', 'project');
-  await a.call('dream_status', {});
-  const r = await a.call('dream_apply', { summary: 'Review release rules.', operations: [
-    { op: 'retire', targets: [y.id], reason: 'stale' },
-    { op: 'rewrite', targets: [x.id], text: 'Write concise release notes.', tags: ['release'], reason: 'tighten' },
-  ] });
-  assert.equal(r.status, 'pending');
+  const r = { runId:newRunId() }, now = Date.now();
+  f.store(key, true, db => {
+    const [applied] = applyOperations(db, r.runId, [{ op:'rewrite', targets:[{ id:x.id, version:x.version }], text:'Write concise release notes.', tags:['release'], reason:'tighten' }]);
+    saveRun(db, { id:r.runId, scope:'project', sessionId:'legacy', trigger:'manual', startedAt:now, finishedAt:now,
+      expiresAt:now+86400000, status:'pending', operations:[applied, { op:'retire', state:'pending', targets:[{ id:y.id, version:y.version }], reason:'stale' }] });
+  });
   assert.ok(notes(f.store, key).includes('Write concise release notes.'));
   assert.equal((await f.json('GET')).body.runs.find(row => row.runId === r.runId).undoable, true);
   assert.equal((await f.json('POST', '', { action: 'undo', key, runId: r.runId })).body.status, 'undone');

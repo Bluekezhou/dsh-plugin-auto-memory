@@ -42,17 +42,15 @@ test('无真实待办时，明确命令、普通话、讨论、孤立编号与�
   assert.deepEqual([h.intents,h.queries,h.retired,h.notices],[[],[],[],[]]);
 });
 
-test('线上 brain 分数只触发一次全局确认，保留原话，不提前写入',async()=>{
+test('弱全局意图不发确认卡，后续同意不触发写入',async()=>{
  const {createIntentRouter}=await import('./intent-route.js');
  const text='无论是什么项目，开发都需要注意函数名需要规范一点';
  const route=createIntentRouter({optionsFor:async()=>({}),classifier:async(t,{onAnalysis})=>{
    if(t!==text)return none;
    onAnalysis({scores:{maintain:.61,forget:.06,lookup:.24,none:.54},scopeScores:{system:.79,unspecified:.64,session:.08,project:.24},reason:'below_threshold'});return {action:'ambiguous'};
  }});
- for(const reply of ['对','取消','过期']){const h=fixture({classify:route});await h.send(text);assert.equal(h.intents.length,0);assert.ok(h.notices[0].includes(text));assert.match(h.notices[0],/所有项目/);
-   if(reply==='过期')h.expire();await h.send(reply==='过期'?'对':reply);
-   assert.equal(h.intents.length,reply==='对'?1:0);if(h.intents.length){const [r,o]=h.intents[0];assert.deepEqual(r,{action:'maintain',scope:'system',scopeSource:'confirmed'});assert.equal(o.text,text);assert.equal(o.replyId,'m2');assert.equal(h.calls.length,1);}
- }
+ const h=fixture({classify:route});await h.send(text);await h.send('对');
+ assert.deepEqual([h.intents,h.notices],[[],[]]);
 });
 
 test('已有明确措辞不越过模型：分类结果透传动作、范围、来源与字面主题',async()=>{
@@ -94,23 +92,18 @@ test('上一条助手回复只作为分类上下文传给 JEV',async()=>{
   const bad=fixture({contextOf:()=>{throw Error('x')}});assert.equal(await bad.send('继续'),true);assert.equal(bad.calls.length,1);
 });
 
-test('中间分数的长期约定：弹出保存确认；确认前不写，范围未定时再问范围',async()=>{
+test('中间分数的长期约定：静默跳过，不询问范围',async()=>{
   const {createIntentRouter}=await import('./intent-route.js');
   const text='以后发布前都要跑测试';
   const scoped={session:.05,project:.10,system:.08,unspecified:.90}, unclear={session:.40,project:.45,system:.30,unspecified:.50};
-  for(const [scopeScores,reply,expected] of [[scoped,'对',{action:'maintain',scope:'project',scopeSource:'default'}],[scoped,'取消',null],[unclear,'对','scope']]){
+  for(const scopeScores of [scoped,unclear]){
     const route=createIntentRouter({optionsFor:async()=>({}),classifier:async(t,{onAnalysis})=>{
       if(t!==text)return none;
       onAnalysis({scores:{maintain:.68,forget:.04,lookup:.10,none:.40},scopeScores,reason:'below_threshold'});return {action:'ambiguous'};
     }});
     const h=fixture({classify:route});await h.send(text);
-    assert.equal(h.intents.length,0);assert.match(h.notices[0],/长期保留/u);assert.ok(h.notices[0].includes(text));
-    assert.equal(h.handle.expects(h.s,'对'),true);await h.send(reply);
-    if(expected==='scope'){assert.equal(h.intents.length,0);assert.match(h.notices.at(-1),/保存为记忆，请选择范围：\n「以后发布前都要跑测试」/u);await h.send('项目');
-      assert.deepEqual(h.intents[0][0],{action:'maintain',scope:'project',scopeSource:'confirmed'});}
-    else if(expected){const [r,o]=h.intents[0];assert.deepEqual(r,expected);assert.equal(o.text,text);}
-    else assert.equal(h.intents.length,0);
-    assert.equal(h.calls.length,1,'the confirmation reply is never re-classified');
+    assert.deepEqual([h.intents,h.notices],[[],[]]);
+    assert.equal(h.handle.expects(h.s,'对'),false);
   }
   // Below the band, or another action close behind, stays silent.
   for(const scores of [{maintain:.54,forget:.04,lookup:.10,none:.40},{maintain:.68,forget:.04,lookup:.60,none:.40},{maintain:.60,forget:.04,lookup:.10,none:.62}]){

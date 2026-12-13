@@ -8,12 +8,13 @@ window.__ModuleLoader__.load({
       zh: {
         centerLanguage: 'zh', centerLoading:'正在读取记忆…', centerError:'记忆中心暂不可用，请刷新页面。', centerNetwork:'连接中断，请检查网络后重试。', centerHint:'隐私、预算、备份和评测在「设置 → 工作区记忆」。', centerTitle: '记忆中心', centerSession: '请先打开一个未归档的普通会话，再查看记忆。', centerLogin:'登录已过期，请重新登录。', centerDenied:'没有访问权限，请使用所有者账户并从原站点打开。', centerStorage:'记忆库暂不可用，请检查存储状态后重试。', centerLarge:'请求内容过大，请减少选择。', centerChanged:'工作区关联已变更，请重新读取。', centerSessionPolicy:'全局默认与本会话例外',
         memoDiscover:'在「范围」中选择「会话备忘」，查看或纠正本次对话的备忘。',
+        systemHint:'系统记忆可跨项目召回。Dream 根据证据从项目记忆中提升条目。',
         memoScope:'会话备忘', memoHint:'备忘仅用于当前会话。标准模式下，开启意图识别且 JEV、维护模型和预算可用时，系统可自动维护备忘。可按「自动备忘」或「约束」等标签搜索。',
         memoInactive:'当前模式不自动维护会话备忘。你仍可查看已有备忘、纠错或查阅历史。',
         memoReview:'查看来源、纠错与历史', memoEmpty:'本会话暂无备忘。', memoExplicit:'显式记录', memoSummary:'模型摘要',
         mentionDescription: '保存、更正或撤回记忆',
-        title: '工作区记忆', intro: '要保存记忆，包括明确要求“记住”，必须启用意图识别并配置可用的 JEV 密钥。JEV 判断动作及范围；写入时由当前会话模型提取内容。',
-        TAG: 'JEV 消息意图识别', JEV: 'JEV 判定与召回服务', tagHint: '关闭后不再向 JEV 提交消息判定动作，也不新增、更新或撤回记忆。已有记忆仍可查询和召回。旧版已关闭的“被动标签提取”保持关闭。',
+        title: '工作区记忆', intro: '通过对话保存记忆（包括明确要求“记住”）需要启用意图识别并配置 JEV 密钥。日常保存不弹出确认框。跨项目偏好先记在项目中，由 Dream 根据证据提升为系统记忆。',
+        TAG: 'JEV 消息意图识别', JEV: 'JEV 判定与召回服务', tagHint: '关闭后，普通对话不再通过 JEV 判定记忆操作。自动整理需在下方单独关闭。已有记忆仍可查询和召回。旧版已关闭的“被动标签提取”保持关闭。',
         enable: '启用 JEV 消息意图识别',
         jevHint: '开启识别后，每条通过筛查、可送审的直接消息（包括普通聊天）都会发给此服务，不发送完整历史。筛查可能漏过私人信息；每次判定都可能计费。召回时还会发送查询和候选记忆。请仅配置你信任的 /systemone 服务。',
         url: '服务地址', model: '模型 ID', key: 'API 密钥', configured: '密钥已配置', absent: '密钥未配置',
@@ -29,29 +30,31 @@ window.__ModuleLoader__.load({
         loading: '正在读取设置…', retry: '重新读取', loadError: '未能读取设置。请检查连接后重试。',
         denied: '当前连接无权管理工作区记忆设置。', invalid: '未能保存。请检查地址、模型 ID 和密钥格式。',
         saveError: '未能确认保存结果。请检查连接后重试。',
-        dreamTitle: '记忆整理', dreamIntro: '把一个项目或系统范围的记忆一起过一遍：合并重复、把相对日期改成具体日期、撤回过时条目。整理在各自的会话里进行，任务和投递记录在「自动化任务」页。系统范围的改动先在这里等你确认。',
-        dreamEnable: '启用自动整理', dreamHint: '开启后，某个范围距上次整理超过设定时长、期间新建会话够多、且记忆有变化时，下一次对话结束就会启动一次整理，按整理会话的模型计费。第一次开启后，每个范围都会在下一次对话结束时整理一次。',
+        dreamTitle: '记忆整理', dreamIntro: 'Dream 自动应用合并、改写、撤回和有证据支持的系统记忆提升。7 天内可在原整理会话中撤销未被再次修改的内容。在「记忆中心 → 记忆库」锁定不希望改动的条目。',
+        dreamEnable: '启用自动整理', dreamHint: '开启后，系统 Dream 会跨项目读取记忆摘要和引文，整理会话的模型可能计费。之后需记忆有变化、间隔和新会话数达标，或由定时任务触发。',
         dreamHours: '最少间隔（小时）', dreamSessions: '期间最少新会话数', dreamCadence: '定时兜底', cadenceWeekly: '每周日 04:00', cadenceDaily: '每天 04:00', cadenceOff: '关闭：只在满足条件或手动时整理',
-        dreamConfirmProject: '项目范围先确认再生效', dreamConfirmSystem: '系统范围先确认再生效',
-        dreamTasks: '整理任务', dreamPending: '待确认', dreamRuns: '整理记录', dreamNoRuns: '还没有整理记录。',
+        dreamTasks: '整理任务', dreamPending: '历史待确认项', dreamEmpty: '暂无整理任务。',
         dreamRunNow: '立即整理', dreamRestore: '恢复任务', dreamTaskRemoved: '任务已在自动化任务页删除', dreamTaskActive: '定时运行中', dreamTaskPaused: '已暂停', dreamLast: '上次整理 {t}', dreamNever: '从未整理', dreamNext: '下次 {t}', dreamMemories: '{n} 条记忆',
-        dreamApply: '应用所选', dreamDiscard: '全部放弃', dreamSnooze: '24 小时后再提醒', dreamView: '查看整理会话', dreamUndo: '撤销本次整理', dreamGotIt: '知道了',
+        dreamApply: '应用所选并放弃其余项', dreamDiscard: '全部放弃', dreamView: '查看整理会话', dreamUndo: '撤销本次整理',
         dreamMerge: '合并', dreamRewrite: '改写', dreamRetire: '撤回', dreamPromote: '升为系统记忆',
         reasonAbsoluteDate: '写明日期', reasonTighten: '精简表述', reasonRetag: '规范标签', reasonDuplicate: '重复', reasonSuperseded: '被新约定取代', reasonStale: '已过时',
         dreamPendingTitle: '{scope}整理有 {n} 项待确认', dreamSystem: '系统记忆', dreamProject: '项目记忆', dreamPendingUntil: '{t} 前有效；过期视为放弃，不会改动任何记忆。',
-        dreamNoticeTitle: '项目记忆已整理：合并 {merge}、改写 {rewrite}、撤回 {retire}', dreamTriggerEvent: '对话结束触发', dreamTriggerSchedule: '定时触发', dreamTriggerManual: '手动',
+        dreamNoticeTitle: '合并 {merge}、改写 {rewrite}、撤回 {retire}、提升 {promote}、补充证据 {reinforce}', dreamTriggerEvent: '对话结束触发', dreamTriggerSchedule: '定时触发', dreamTriggerManual: '手动',
+        dreamUndoKept: '部分改动无法撤销，已保留。请查看记忆库中的最新版本。', dreamStarted: '整理请求已提交。', dreamRefresh: '刷新整理记录', dreamRefreshed: '整理记录已刷新。',
+        dreamCommitted: '已应用', dreamPartial: '部分应用', dreamNoChange: '无变化', dreamDropped: '未应用', dreamFailed: '失败', dreamIncomplete: '未完成', dreamUndone: '已撤销', dreamExpired: '已过期', dreamDiscarded: '已放弃', dreamSuperseded: '已被取代',
         dreamWorking: '正在处理…', dreamLoadError: '未能读取整理信息，请刷新后重试。', dreamSaved: '已保存。', dreamActionError: '操作未能完成，请刷新后重试。',
         submitting: '正在提交…', taskTitle: '记忆任务', offline: '暂时无法读取任务，已暂停提交。连接恢复后会自动刷新。', supplement: '补充说明', submitText: '提交说明', stale: '任务已更新或关闭，请查看最新状态。', taskError: '未能确认提交结果，请查看最新任务后重试。', dismiss: '关闭提示', countdown: '{n} 秒后自动隐藏',
       },
       en: {
         centerLanguage: 'en', centerLoading:'Loading memory…', centerError:'Memory center unavailable. Refresh the page.', centerNetwork:'Connection interrupted. Check your network and retry.', centerHint:'For privacy, limits, backups and evaluation, see Settings → Workspace memory.', centerTitle: 'Memory center', centerSession:'Open an unarchived main conversation to view memory.', centerLogin:'Please sign in again.', centerDenied:'Use the owner account on the original site.', centerStorage:'Memory storage unavailable. Check storage and retry.', centerLarge:'Request too large. Select fewer items.', centerChanged:'Workspace membership changed. Reload to continue.', centerSessionPolicy:'Profile and session override',
         memoDiscover:'Choose “Session memos” under Scope to review or correct notes for this conversation.',
+        systemHint:'System memories can be recalled across projects. Dream promotes project memories based on evidence.',
         memoScope:'Session memos', memoHint:'Memos apply only to this session. In Standard mode, automatic updates require intent recognition, available JEV and maintenance models, and sufficient budget. Search by tags such as “自动备忘” (automatic memo) or “约束” (constraint).',
         memoInactive:'This mode disables automatic memo updates. You can still review and correct existing session memos and view their history.',
         memoReview:'Sources, corrections & history', memoEmpty:'No memos in this session yet.', memoExplicit:'Explicit entry', memoSummary:'Model summary',
         mentionDescription: 'Save, correct or withdraw a memory',
-        title: 'Workspace memory', intro: 'Saving memory, even an explicit “remember” request, requires intent recognition and a working JEV API key. JEV determines the action and scope; the conversation model extracts the content.',
-        TAG: 'JEV message intent recognition', JEV: 'JEV classification and recall service', tagHint: 'When off, messages are not submitted for action classification, and memories cannot be added, updated or withdrawn. Existing memories remain available for lookup and recall. If passive tagging was off before the upgrade, this switch stays off.',
+        title: 'Workspace memory', intro: 'Saving a memory in chat, even with an explicit “remember” request, requires intent recognition and a working JEV key. Routine saves need no prompt. Cross-project preferences start in project memory. Dream promotes them to system memory based on evidence.',
+        TAG: 'JEV message intent recognition', JEV: 'JEV classification and recall service', tagHint: 'When off, chat messages are not submitted to JEV for action classification. Turn off automatic dreams separately below. Existing memories remain available for lookup and recall. If passive tagging was off before the upgrade, this switch stays off.',
         enable: 'Enable JEV message intent recognition',
         jevHint: 'When recognition is on, every eligible direct message, including ordinary chat, is sent to this service after screening. The full chat history is not sent. Screening can miss private information, and each classification may incur a charge. Recall also sends the query and candidate memories. Use only a trusted /systemone service.',
         url: 'Service URL', model: 'Model ID', key: 'API key', configured: 'Key configured', absent: 'No key configured',
@@ -67,17 +70,18 @@ window.__ModuleLoader__.load({
         loading: 'Loading settings…', retry: 'Reload settings', loadError: 'Could not load settings. Check the connection and try again.',
         denied: 'This connection cannot manage workspace memory settings.', invalid: 'Could not save. Check the URL, model ID and API key format.',
         saveError: 'Could not confirm the save. Check the connection and try again.',
-        dreamTitle: 'Memory dreams', dreamIntro: 'Go over every memory of one project or of the system: merge duplicates, turn relative dates into explicit ones, retire stale notes. Each dream runs in its own conversation; its task and deliveries are on the Automation tasks page. System changes wait here for your decision.',
-        dreamEnable: 'Enable automatic dreams', dreamHint: 'When on, a partition is dreamed after the next conversation once enough time has passed since its last dream, enough new conversations were started and its memories changed. The dream conversation’s model is billed. The first time, every partition is dreamed after its next conversation.',
+        dreamTitle: 'Memory dreams', dreamIntro: 'Dream automatically applies merges, rewrites, retirements and evidence-backed promotions to system memory. You can undo unchanged results in the original Dream session for 7 days. Lock notes in Memory center → Library to protect them.',
+        dreamEnable: 'Enable automatic dreams', dreamHint: 'Enabling this lets system Dreams read memory summaries and quotations across projects. Dream model calls may incur charges. Each scope runs after its first conversation, then when memories change and both thresholds are met, or on schedule.',
         dreamHours: 'Minimum hours since the last dream', dreamSessions: 'Minimum new conversations', dreamCadence: 'Scheduled fallback', cadenceWeekly: 'Sundays at 04:00', cadenceDaily: 'Every day at 04:00', cadenceOff: 'Off: only when due, or by hand',
-        dreamConfirmProject: 'Project changes wait for my confirmation', dreamConfirmSystem: 'System changes wait for my confirmation',
-        dreamTasks: 'Dream tasks', dreamPending: 'Waiting for you', dreamRuns: 'History', dreamNoRuns: 'No dreams yet.',
+        dreamTasks: 'Dream tasks', dreamPending: 'Pending items from earlier dreams', dreamEmpty: 'No Dream tasks available.',
         dreamRunNow: 'Dream now', dreamRestore: 'Restore task', dreamTaskRemoved: 'The task was deleted on the Automation tasks page', dreamTaskActive: 'Scheduled', dreamTaskPaused: 'Paused', dreamLast: 'Last dream {t}', dreamNever: 'Never dreamed', dreamNext: 'Next {t}', dreamMemories: '{n} memories',
-        dreamApply: 'Apply selected', dreamDiscard: 'Discard all', dreamSnooze: 'Remind me in 24 hours', dreamView: 'Open the dream conversation', dreamUndo: 'Undo this dream', dreamGotIt: 'Got it',
+        dreamApply: 'Apply selected and discard the rest', dreamDiscard: 'Discard all', dreamView: 'Open the dream conversation', dreamUndo: 'Undo this dream',
         dreamMerge: 'Merge', dreamRewrite: 'Rewrite', dreamRetire: 'Retire', dreamPromote: 'Promote to system',
         reasonAbsoluteDate: 'explicit date', reasonTighten: 'tightened', reasonRetag: 'retagged', reasonDuplicate: 'duplicate', reasonSuperseded: 'superseded', reasonStale: 'stale',
         dreamPendingTitle: '{scope} dream has {n} items waiting', dreamSystem: 'System memory', dreamProject: 'Project memory', dreamPendingUntil: 'Valid until {t}; an expired list is dropped and changes nothing.',
-        dreamNoticeTitle: 'Project memories dreamed: {merge} merged, {rewrite} rewritten, {retire} retired', dreamTriggerEvent: 'after a conversation', dreamTriggerSchedule: 'scheduled', dreamTriggerManual: 'by hand',
+        dreamNoticeTitle: '{merge} merged, {rewrite} rewritten, {retire} retired, {promote} promoted, {reinforce} reinforced', dreamTriggerEvent: 'after a conversation', dreamTriggerSchedule: 'scheduled', dreamTriggerManual: 'by hand',
+        dreamUndoKept: 'Some changes could not be undone. Check the latest versions in the library.', dreamStarted: 'Dream requested.', dreamRefresh: 'Refresh history', dreamRefreshed: 'History refreshed.',
+        dreamCommitted: 'Applied', dreamPartial: 'Partially applied', dreamNoChange: 'No changes', dreamDropped: 'Not applied', dreamFailed: 'Failed', dreamIncomplete: 'Incomplete', dreamUndone: 'Undone', dreamExpired: 'Expired', dreamDiscarded: 'Discarded', dreamSuperseded: 'Superseded',
         dreamWorking: 'Working…', dreamLoadError: 'Could not read the dream state. Refresh and try again.', dreamSaved: 'Saved.', dreamActionError: 'The action did not complete. Refresh and try again.',
         submitting: 'Submitting…', taskTitle: 'Memory tasks', offline: 'Tasks are unavailable. Submission is paused until the next refresh.', supplement: 'Additional details', submitText: 'Submit details', stale: 'This task changed or closed. Check the latest state.', taskError: 'Submission could not be confirmed. Check the latest tasks before retrying.', dismiss: 'Dismiss notice', countdown: 'Hides in {n}s',
       },
@@ -332,7 +336,7 @@ window.__ModuleLoader__.load({
           protect: c=>protect.current?.(c), key: `${card.id}:${card.version}`, card, busy: !!pending || offline,
           pendingKey: pending?.id === card.id && pending.version === card.version ? pending.key : null, submit: (...args) => action.current?.(...args), t }))) : null;
     }
-    // The Dream: settings, the lists that wait for the owner and what a conversation shows.
+    // Dream activity stays in settings, including decisions on legacy runs.
     async function dreamCall(payload, signal) {
       const opts = { method: 'GET', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal, headers: { Accept: 'application/json' } };
       if (payload) { opts.method = 'POST'; opts.headers['Content-Type'] = 'application/json'; opts.headers['X-Auto-Memory-Dream'] = '1'; opts.body = JSON.stringify(payload); }
@@ -347,13 +351,15 @@ window.__ModuleLoader__.load({
     const itemText = (t, item) => `${t(OPS[item.op] ?? 'dreamRewrite')}：${item.before.join('；')}${item.op === 'retire' ? '' : ` → ${item.text}`}${item.reason && REASONS[item.reason] ? `（${t(REASONS[item.reason])}）` : ''}`;
     const dreamCss = `
       .dsh-memory-dream{display:grid;gap:8px;min-width:0}.dsh-memory-dream-list{display:grid;gap:6px}.dsh-memory-dream-list label{display:grid;grid-template-columns:auto 1fr;gap:8px;align-items:start}
-      .dsh-memory-dream footer,.dsh-memory-dream .choices{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.dsh-memory-dream ul{margin:0;padding-inline-start:18px}.dsh-memory-dream li{margin:4px 0}
-      .dsh-memory-dream small,.dsh-memory-dream p{overflow-wrap:anywhere}.dsh-memory-dream :is(button,input,select):disabled{opacity:.6;cursor:default}
+      .dsh-memory-dream footer{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.dsh-memory-dream-task{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
+      .dsh-memory-dream-task select{flex:1 1 14em;width:100%}.dsh-memory-dream-task button{white-space:nowrap}
+      .dsh-memory-dream :is(small,p,li,span){overflow-wrap:anywhere}.dsh-memory-dream select{min-width:0;max-width:100%}
+      .dsh-memory-dream :focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+      .dsh-memory-dream :is(button,input,select):disabled{opacity:.6;cursor:default}
     `;
     const scopeName = (t, scope) => t(scope === 'system' ? 'dreamSystem' : 'dreamProject');
-    const triggerName = (t, r) => t(r.trigger === 'schedule' ? 'dreamTriggerSchedule' : r.trigger === 'event' ? 'dreamTriggerEvent' : 'dreamTriggerManual');
     /** A list that waits for the owner: pick items, apply them and decline the rest, or decline all. */
-    function PendingList({ list, t, act, busy, extra }) {
+    function PendingList({ list, t, act, busy, open }) {
       const [picked, setPicked] = useState(list.items.map(i => i.index));
       return h('div', { className: 'dsh-memory-dream-list' },
         h('strong', null, t('dreamPendingTitle').replace('{scope}', scopeName(t, list.scope)).replace('{n}', list.items.length)),
@@ -363,97 +369,68 @@ window.__ModuleLoader__.load({
         h('footer', null,
           h('button', { type: 'button', disabled: busy || !picked.length, onClick: () => act({ action: 'confirm', key: list.key, runId: list.runId, accept: picked, decline: list.items.map(i => i.index).filter(i => !picked.includes(i)) }) }, t('dreamApply')),
           h('button', { type: 'button', disabled: busy, onClick: () => act({ action: 'confirm', key: list.key, runId: list.runId, decline: list.items.map(i => i.index) }) }, t('dreamDiscard')),
-          extra));
+          open && list.sessionId && h('button', { type: 'button', disabled: busy, onClick: () => open(list.sessionId) }, t('dreamView'))));
     }
     function DreamSettings({ t, call, open }) {
       const [data, setData] = useState(null), [form, setForm] = useState(null), [error, setError] = useState(''), [busy, setBusy] = useState(''), [note, setNote] = useState('');
+      const [taskKey, setTaskKey] = useState('');
+      const task = data?.tasks.find(x => x.key === taskKey) ?? data?.tasks[0];
       const alive = useRef(null);
-      const load = async signal => { const d = await call(null, signal); if (!signal.aborted) { setData(d); setForm(d.config); } };
+      const load = async (signal, edits = {}) => { const d = await call(null, signal); if (!signal.aborted) { setData(d); setForm({ ...d.config, ...edits }); } };
       useEffect(() => {
         const c = new AbortController(); alive.current = c;
         load(c.signal).catch(e => { if (!c.signal.aborted) setError(e?.message === 'denied' ? 'denied' : 'dreamLoadError'); });
         return () => c.abort();
       }, []);
-      async function act(payload, label, done) {
+      async function act(payload, label, message) {
         const c = alive.current;
         if (!c || busy) return;
-        setBusy(label); setNote('');
-        try { await call(payload, c.signal); if (!c.signal.aborted) { await load(c.signal); if (!c.signal.aborted && done) setNote(done()); } }
+        setBusy(label); setNote(''); setError('');
+        try {
+          const result = payload && await call(payload, c.signal);
+          if (!c.signal.aborted) {
+            await load(c.signal, label === 'config' ? {} : edits);
+            if (c.signal.aborted) return;
+            if (result?.ok === false) setError('dreamActionError');
+            else if (message) setNote(message);
+          }
+        }
         catch (e) { if (!c.signal.aborted) setError(e?.message === 'denied' ? 'denied' : 'dreamActionError'); }
         finally { if (!c.signal.aborted) setBusy(''); }
       }
       const at = ms => (Number.isSafeInteger(ms) && ms > 0 ? new Date(ms).toLocaleString() : '');
-      const { confirm, ...rest } = form ?? {};
+      // Only send changed, supported fields. Editing a threshold must not re-enable Dream.
+      const edits = Object.fromEntries(['enabled', 'minHours', 'minSessions', 'cadence']
+        .filter(key => form && form[key] !== data.config[key]).map(key => [key, form[key]]));
+      const change = patch => { setForm({ ...form, ...patch }); setNote(''); };
       const button = (label, onClick, disabled, key) => h('button', { key, type: 'button', disabled: disabled || !!busy, onClick }, label);
-      const pendingRun = data?.pending?.length ? 'confirm' : null;
-      return h('form', { className: 'dsh-memory-dream', 'aria-label': t('dreamTitle'), onSubmit: e => { e.preventDefault(); return act({ action: 'config', ...rest, confirmProject: confirm.project, confirmSystem: confirm.system }, 'config', () => 'dreamSaved'); } }, h('style', null, dreamCss),
+      return h('form', { className: 'dsh-memory-dream', 'aria-label': t('dreamTitle'), onSubmit: e => {
+        e.preventDefault();
+        if (Object.keys(edits).length) return act({ action: 'config', ...edits }, 'config', 'dreamSaved');
+      } }, h('style', null, dreamCss),
         h('h3', null, t('dreamTitle')), h('p', { className: 'hint' }, t('dreamIntro')), error && h('p', { role: 'alert' }, t(error)),
         form && [
-          h('label', { className: 'dsh-memory-check', key: 'on' }, h('input', { type: 'checkbox', disabled: !!busy, checked: form.enabled, onChange: e => { setForm({ ...form, enabled: e.target.checked }); setNote(''); } }), t('dreamEnable')),
-          h('p', { className: 'hint', key: 'hint' }, t('dreamHint')),
-          h('label', { key: 'h' }, t('dreamHours'), h('input', { type: 'number', min: 6, max: 168, value: form.minHours, onChange: e => setForm({ ...form, minHours: Number(e.target.value) }) })),
-          h('label', { key: 's' }, t('dreamSessions'), h('input', { type: 'number', min: 1, max: 50, value: form.minSessions, onChange: e => setForm({ ...form, minSessions: Number(e.target.value) }) })),
-          h('label', { key: 'c' }, t('dreamCadence'), h('select', { value: form.cadence, onChange: e => setForm({ ...form, cadence: e.target.value }) },
+          h('label', { className: 'dsh-memory-check', key: 'on' }, h('input', { type: 'checkbox', name: 'enabled', 'aria-describedby': 'dsh-memory-dream-access', disabled: !!busy, checked: form.enabled, onChange: e => change({ enabled: e.target.checked }) }), t('dreamEnable')),
+          h('p', { className: 'hint', key: 'hint', id: 'dsh-memory-dream-access' }, t('dreamHint')),
+          h('label', { key: 'h' }, t('dreamHours'), h('input', { type: 'number', min: 6, max: 168, name: 'minHours', autoComplete: 'off', disabled: !!busy, value: form.minHours, onChange: e => change({ minHours: Number(e.target.value) }) })),
+          h('label', { key: 's' }, t('dreamSessions'), h('input', { type: 'number', min: 1, max: 50, name: 'minSessions', autoComplete: 'off', disabled: !!busy, value: form.minSessions, onChange: e => change({ minSessions: Number(e.target.value) }) })),
+          h('label', { key: 'c' }, t('dreamCadence'), h('select', { name: 'cadence', autoComplete: 'off', disabled: !!busy, value: form.cadence, onChange: e => change({ cadence: e.target.value }) },
             [['weekly', 'cadenceWeekly'], ['daily', 'cadenceDaily'], ['off', 'cadenceOff']].map(([value, key]) => h('option', { key, value }, t(key))))),
-          h('label', { className: 'dsh-memory-check', key: 'cp' }, h('input', { type: 'checkbox', checked: confirm.project, onChange: e => setForm({ ...form, confirm: { ...confirm, project: e.target.checked } }) }), t('dreamConfirmProject')),
-          h('label', { className: 'dsh-memory-check', key: 'cs' }, h('input', { type: 'checkbox', checked: confirm.system, onChange: e => setForm({ ...form, confirm: { ...confirm, system: e.target.checked } }) }), t('dreamConfirmSystem')),
-          h('footer', { key: 'f' }, h('button', { type: 'submit', disabled: !!busy || JSON.stringify(form) === JSON.stringify(data.config) }, t('save')), h('span', { role: 'status' }, note))],
-        data?.tasks?.length > 0 && h('section', { key: 'tasks' }, h('h3', null, t('dreamTasks')), h('ul', null, data.tasks.map(x => h('li', { key: x.key },
-          [x.title, t('dreamMemories').replace('{n}', x.active), x.removed ? t('dreamTaskRemoved') : x.status === 'active' ? t('dreamTaskActive') : x.status === 'paused' ? t('dreamTaskPaused') : '',
-            x.next && t('dreamNext').replace('{t}', x.next), x.lastDreamAt ? t('dreamLast').replace('{t}', at(x.lastDreamAt)) : t('dreamNever')].filter(Boolean).join(' · '),
-          ' ',
-          x.managed && !x.removed && x.status && button(t('dreamRunNow'), () => act({ action: 'run', key: x.key }, 'run'), x.key === busy, 'run'),
-          x.removed && button(t('dreamRestore'), () => act({ action: 'restore', key: x.key }, 'restore'), x.key === busy, 'restore'))))),
-        data?.pending?.length > 0 && h('section', { key: 'pending' }, h('h3', null, t('dreamPending')), data.pending.map(list => h('div', { key: list.runId }, h(PendingList, { list, t, busy: !!busy, act: payload => act(payload, 'confirm') })))),
-        data && h('section', { key: 'runs' }, h('h3', null, t('dreamRuns')),
-          data.runs.length === 0 ? h('p', { className: 'hint' }, t('dreamNoRuns')) : h('ul', null, data.runs.map(r => h('li', { key: `${r.key}:${r.runId}` },
-            `${at(r.at)} · ${scopeName(t, r.scope)} · ${triggerName(t, r)} · ${r.status} · ${t('dreamNoticeTitle').replace('{merge}', r.counts.merge).replace('{rewrite}', r.counts.rewrite).replace('{retire}', r.counts.retire)}`,
-            r.summary && h('p', null, r.summary), ' ',
-            open && r.sessionId && button(t('dreamView'), () => open(r.sessionId), false, 'view'),
-            r.undoable && button(t('dreamUndo'), () => act({ action: 'undo', key: r.key, runId: r.runId }, 'undo'), false, 'undo'))))));
-    }
-    /** What a business conversation shows: a list that waits for the owner, and its project's last Dream. */
-    function DreamDock({ sessionId, t, open }) {
-      const [data, setData] = useState(null), [busy, setBusy] = useState(false), [note, setNote] = useState(''), reload = useRef(() => {});
-      useEffect(() => {
-        const url = `/api/auto-memory/dream?sessionId=${encodeURIComponent(sessionId)}`;
-        const base = { mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
-        let stopped = false, timer, read = null, delay = 60000;
-        async function refresh() {
-          clearTimeout(timer);
-          if (stopped || document.hidden || read) return;
-          const c = new AbortController(); read = c;
-          const timeout = setTimeout(() => c.abort(), 12000);
-          try {
-            const r = await fetch(url, { ...base, method: 'GET', signal: c.signal });
-            if (!r.ok) throw new Error();
-            const d = await r.json();
-            if (!c.signal.aborted && !stopped) { setData(d && typeof d === 'object' ? d : {}); delay = d.pending || d.notice ? 15000 : 60000; }
-          } catch { if (!c.signal.aborted && !stopped) delay = 30000; }
-          finally { clearTimeout(timeout); if (read === c) { read = null; if (!stopped) timer = setTimeout(refresh, delay); } }
-        }
-        reload.current = refresh;
-        void refresh(); document.addEventListener('visibilitychange', refresh);
-        return () => { stopped = true; clearTimeout(timer); read?.abort(); reload.current = () => {}; document.removeEventListener('visibilitychange', refresh); };
-      }, [sessionId]);
-      async function act(payload) {
-        if (busy) return false;
-        setBusy(true);
-        try { await dreamCall(payload); return true; } catch { setNote('dreamActionError'); return false; } finally { setBusy(false); }
-      }
-      const pending = data?.pending, notice = data?.notice;
-      if (!pending && !notice && !note) return null;
-      const done = async payload => { if (await act(payload)) { setData({}); setNote(''); reload.current(); } };
-      return h('section', { className: 'dsh-memory-tasks', 'aria-label': t('dreamTitle') }, h('style', null, taskCss + dreamCss),
-        pending && h('article', { className: 'dsh-memory-dream' }, h(PendingList, { key: pending.runId, list: pending, t, busy, act: done,
-          extra: [h('button', { key: 'later', type: 'button', disabled: busy, onClick: () => done({ action: 'snooze', hours: 24 }) }, t('dreamSnooze')),
-            open && pending.sessionId && h('button', { key: 'view', type: 'button', disabled: busy, onClick: () => open(pending.sessionId) }, t('dreamView'))] })),
-        notice && h('article', { className: 'dsh-memory-dream' }, h('p', null, t('dreamNoticeTitle').replace('{merge}', notice.counts.merge).replace('{rewrite}', notice.counts.rewrite).replace('{retire}', notice.counts.retire)),
-          notice.summary && h('small', null, notice.summary),
-          h('div', { className: 'choices' }, open && notice.sessionId && h('button', { type: 'button', disabled: busy, onClick: () => open(notice.sessionId) }, t('dreamView')),
-            notice.undoable && h('button', { type: 'button', disabled: busy, onClick: () => done({ action: 'undo', key: notice.key, runId: notice.runId }) }, t('dreamUndo')),
-            h('button', { type: 'button', disabled: busy, onClick: () => done({ action: 'ack', key: notice.key, runId: notice.runId }) }, t('dreamGotIt')))),
-        note && h('aside', null, h('p', { role: 'alert' }, t(note)), h('button', { type: 'button', onClick: () => { setNote(''); reload.current(); } }, t('dismiss'))));
+          h('footer', { key: 'f' }, h('button', { type: 'submit', disabled: !!busy || !Object.keys(edits).length }, t('save')), h('span', { role: 'status' }, busy ? t('dreamWorking') : note && t(note)))],
+        data && h('section', { key: 'tasks' },
+          h('h3', null, h('label', { htmlFor: 'dsh-memory-dream-task' }, t('dreamTasks'))),
+          task ? h('div', { className: 'dsh-memory-dream-task' },
+            h('select', { id: 'dsh-memory-dream-task', name: 'dreamTask', value: task.key, disabled: !!busy,
+              'aria-describedby': 'dsh-memory-dream-status', onChange: e => { setTaskKey(e.target.value); setNote(''); setError(''); } },
+              data.tasks.map(x => h('option', { key: x.key, value: x.key }, [x.title || `${scopeName(t, x.scope)} · ${x.key.slice(0, 8)}`, x.removed ? t('dreamTaskRemoved') : x.status === 'paused' ? t('dreamTaskPaused') : ''].filter(Boolean).join(' · ')))),
+            task.managed && !task.removed && task.status && button(t('dreamRunNow'), () => act({ action: 'run', key: task.key }, 'run', 'dreamStarted'), false, 'run'),
+            task.removed && button(t('dreamRestore'), () => act({ action: 'restore', key: task.key }, 'restore'), false, 'restore'))
+            : h('p', { className: 'hint' }, t('dreamEmpty')),
+          task && h('p', { id: 'dsh-memory-dream-status', className: 'hint', role: 'status' },
+            [t('dreamMemories').replace('{n}', task.active), task.removed ? t('dreamTaskRemoved') : task.status === 'active' ? t('dreamTaskActive') : task.status === 'paused' ? t('dreamTaskPaused') : '',
+              !task.removed && task.status === 'active' && task.next && t('dreamNext').replace('{t}', task.next),
+              task.lastDreamAt ? t('dreamLast').replace('{t}', at(task.lastDreamAt)) : t('dreamNever')].filter(Boolean).join(' · '))),
+        data?.pending?.length > 0 && h('section', { key: 'pending' }, h('h3', null, t('dreamPending')), data.pending.map(list => h('div', { key: list.runId }, h('strong', null, data.tasks.find(x => x.key === list.key)?.title), h(PendingList, { list, t, open, busy: !!busy, act: payload => act(payload, 'confirm') })))));
     }
     // BEGIN memory center (generated: node build-client.mjs)
     // ui/center.js
@@ -513,6 +490,7 @@ window.__ModuleLoader__.load({
       return lang==='zh'?'整理记忆':'Curated';
     }
     function centerHintKey(page,scope,mode) {
+      if(page==='library'&&scope==='system')return 'systemHint';
       if(page!=='library'||scope!=='session')return 'centerHint';
       return mode==='standard'?'memoHint':'memoInactive';
     }
@@ -1101,10 +1079,7 @@ window.__ModuleLoader__.load({
           },
         }));
         // Opening the dream conversation is navigation only; it fails softly when the service is absent.
-        const open = sessionId => { try { ctx.uiWorkspace?.openSession(sessionId); } catch { /* the notice stays usable */ } };
-        // The Dream dock sits above the task dock of the same input area.
-        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'auto-memory.dream', order: 59 },
-          ({ sessionId }) => typeof sessionId === 'string' && sessionId ? h(DreamDock, { key: sessionId, sessionId, t, open }) : null));
+        const open = sessionId => { try { ctx.uiWorkspace?.openSession(sessionId); } catch { /* history stays usable */ } };
         if(ctx.sidebarRightTabs && ctx.sidebarRight)registerCenter(ctx,t);
         // Strict session slots receive binding.sessionId from uiSession's runtime
         // provider (also for embedded sessions); never consult global selection or inbox.

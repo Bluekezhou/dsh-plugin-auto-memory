@@ -54,6 +54,7 @@ function memoryKindLabel(kind, lang, translate) {
   return lang==='zh'?'整理记忆':'Curated';
 }
 function centerHintKey(page,scope,mode) {
+  if(page==='library'&&scope==='system')return 'systemHint';
   if(page!=='library'||scope!=='session')return 'centerHint';
   return mode==='standard'?'memoHint':'memoInactive';
 }

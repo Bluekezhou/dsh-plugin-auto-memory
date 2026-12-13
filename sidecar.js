@@ -8,6 +8,15 @@ import { listCurated, applyCurated } from './curated-store.js';
 import { scopeKeys } from './scopes.js';
 import { StorageError } from './storage-health.js';
 
+// A candidate is only evidence for a future system Dream, never a global write.
+const globalWords=/(?:所有|全部|任何|每个|不同|跨|各个)(?:的)?(?:项目|仓库|工作区)|无论.{0,10}(?:项目|仓库)|全局(?:记忆|偏好|规则)|系统记忆|\b(?:across|all|every|any) (?:the )?(?:projects?|repos?|repositories|workspaces?)\b/iu;
+const candidateTable = `CREATE TABLE IF NOT EXISTS system_candidates(id TEXT NOT NULL,version INTEGER NOT NULL,
+  explicit_global INTEGER NOT NULL,source_seq INTEGER,PRIMARY KEY(id,version))`;
+function projectTargets(db){
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auto_project_versions'").get())return [];
+  const owned=db.prepare('SELECT 1 FROM auto_project_versions WHERE id=? AND version=?');
+  return listCurated(db).filter(n=>owned.get(n.id,n.version));
+}
 const scopes = { session:'会话', project:'项目', system:'系统' };
 const quota = Symbol('session-memory-capacity');
 const hash = s => createHash('sha256').update(s).digest('hex');
@@ -37,7 +46,9 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
   const channel=(s,id,text)=>ctx.get?.('feishuInboundReceipts')?.channelOf?.(s,id) ?? (text.startsWith('【来自飞书】')?null:'web');
   async function handle(session,event,input,projectKey,hint) {
     if (!validScope(hint) || !direct(session,event,input)) return false;
-    const {scope,autoMemo}=hint, keys=scopeKeys(session), key=keys?.[scope], mid=event.data.id, replyId=taskUI?mid:(hint.replyId??mid);
+    const {autoMemo,autoProject}=hint, silent=autoMemo||autoProject;
+    const globalRequest=hint.scope==='system', scope=globalRequest?'project':hint.scope;
+    const keys=scopeKeys(session), key=keys?.[scope], mid=event.data.id, replyId=taskUI?mid:(hint.replyId??mid);
     if(!key || keys.project!==projectKey)return false;
     const agent=agentOf(session), control=new AbortController();
     const origin=channel(session,replyId,input);
@@ -48,14 +59,14 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
     let readerFailure,stats,code;
     // stats: elapsedMs/steps/calls of the last extraction; code: the diagnostic of a failed one.
     const analysis=(outcome,reason,extraction)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(reason==='no-evidence' && readerFailure && {readerFailure}),...(extraction && {extraction}),...(outcome!=='inspecting' && stats),...(outcome==='failed' && code && {code})});}catch{/* optional */}};
-    const receipt=async(text,outcome='failed',reason,options,extraction)=>{if(!alive())return false;analysis(outcome,reason,extraction);if(autoMemo)return true;try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
+    const receipt=async(text,outcome='failed',reason,options,extraction)=>{if(!alive())return false;analysis(outcome,reason,extraction);if(silent)return true;try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
     if(!isSafe(input)){await receipt('未保存：这条记忆请求未通过内容筛查。','failed','policy-blocked');return true;}
     // A new request invalidates the previous automatic worker. Do not let a
     // stale activation consume the latest request or erase an explicit prompt.
     const running=busy.get(session);
     if(running && automatic.has(running)) { running.abort(); busy.delete(session); }
     if(busy.has(session)||busy.size>=4){await receipt('未启动新的记忆任务：已有任务正在处理，请稍后重试。','failed','policy-blocked');return true;}
-    if(autoMemo)automatic.add(control);else pending.delete(session);
+    if(silent)automatic.add(control);else pending.delete(session);
     busy.set(session,control);
     let taskSignal;
     const setDeadline=()=>taskSignal=AbortSignal.any([signal,control.signal,AbortSignal.timeout(deadlineMs)]);
@@ -84,7 +95,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         list:async()=>(await base.list()).filter(r=>['user','assistant','tool'].includes(r?.kind)),
         read:async id=>{const row=await base.read(id);return verified(row,session,event,id)?row:null;}
       };
-      const canAsk=!autoMemo && typeof taskUI==='function' && !!origin;
+      const canAsk=!silent && typeof taskUI==='function' && !!origin;
       const ask=async(form,next)=>{
         if(!alive())return;
         const page=ticket={until:Date.now()+15*60000}; pending.set(session,page);
@@ -127,14 +138,16 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
       }
       async function extract(evidence,preview=false){
         if(!alive())return;
-        const known=store(key,false,db=>autoMemo?knownMemos(db):listCurated(db))??[];
+        const known=store(key,false,db=>autoMemo?knownMemos(db):autoProject?projectTargets(db):listCurated(db))??[];
         taskSignal.throwIfAborted();analysis('inspecting');
         let extraction;
         stats=undefined;code=undefined;
         if(features && (['local','paused'].includes(features.policy.mode(session)) || !features.policy.reserve('maintain'))){
           await receipt('未保存：当前隐私模式或每日记忆预算不允许提取。','failed','policy-blocked');return true;
         }
-        const result=await worker({text:input,evidence,known,options:{autoMemo,latestAssistantSeq:base.latestAssistantSeq,parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;},onStats:d=>{stats=d;}}});
+        // Only this admitted human message may support a passive project write.
+        const material=autoProject?{list:()=>[{id:'e1',kind:'user'}],read:id=>id==='e1'?first:null}:evidence;
+        const result=await worker({text:input,evidence:material,known,options:{autoProject,autoMemo,latestAssistantSeq:base.latestAssistantSeq,parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;},onStats:d=>{stats=d;}}});
         taskSignal.throwIfAborted();if(!alive())return;
         if(result && (Object.hasOwn(result,'scope') || Object.hasOwn(result,'scopeSource')))throw Error();
         if(autoMemo){
@@ -173,6 +186,8 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
           if(!verified(row,session,event,id)||!isSafe(quote)||!row.text.includes(quote))throw Error();
           sources.push({...row.source,quote});
         }
+        const directQuote=sources.find(s=>s.kind==='user' && s.seq===event.seq && s.sha256===first.source.sha256);
+        if(autoProject && (!directQuote || sources.length!==1 || directQuote.quote.trim().length<4))throw Error();
         if(result.action==='update' && !known.some(k=>k.id===result.id && k.version===result.expectedVersion))throw Error();
         if(!preview && assistantReference.test(input) && !sources.some(s=>s.kind==='assistant' && (!lastAnswer.test(input) || s.seq===base.latestAssistantSeq))){await choose('请确认要保存哪条助手回答。');return;}
         async function commit(){
@@ -183,11 +198,22 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
             if(scope==='session' && r.status!=='duplicate'){
               const active=activePins(db);if(active.length>24 || active.reduce((n,row)=>n+Buffer.byteLength(row.text),0)>8192)throw quota;
             }
+            if(scope==='project' && r.status!=='duplicate') {
+              if(autoProject){
+                db.exec('CREATE TABLE IF NOT EXISTS auto_project_versions(id TEXT,version INTEGER,PRIMARY KEY(id,version))');
+                db.prepare('INSERT INTO auto_project_versions VALUES(?,?)').run(r.id,r.version);
+              }
+              if(globalRequest && hint.scopeSource==='explicit' && !preview && directQuote && globalWords.test(directQuote.quote)) {
+                db.exec(candidateTable);
+                if(!db.prepare('PRAGMA table_info(system_candidates)').all().some(c=>c.name==='source_seq'))db.exec('ALTER TABLE system_candidates ADD COLUMN source_seq INTEGER');
+                db.prepare('INSERT INTO system_candidates VALUES(?,?,1,?)').run(r.id,r.version,directQuote.seq);
+              }
+            }
             return r;
           });
           if(!committed)throw new StorageError('storage_unavailable');
           const label={saved:'已新增记忆',updated:'已更新记忆',duplicate:'已存在相同记忆'}[committed.status];if(!label)throw Error();
-          await receipt(`${label}：${result.text}`,committed.status==='duplicate'?'skipped':committed.status,committed.status==='duplicate'?'duplicate':'committed');
+          await receipt(`${label}：${result.text}${globalRequest?'（仅在当前项目，跨项目生效需由系统 Dream 整理提升。）':''}`,committed.status==='duplicate'?'skipped':committed.status,committed.status==='duplicate'?'duplicate':'committed');
         }
         if(preview){
           await ask({text:`待保存摘要：${result.text}\n核对无误后再保存。`,options:[opt('确认保存','confirm'),opt('换来源','change'),cancel]},async value=>{if(value==='confirm')await commit();else await choose('请重新选择证据来源。');});

@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { registerMemory } from './index.js';
 import { recallJev } from './jev.js';
 import { scopeKeys } from './scopes.js';
+import {projectEvidence} from './dream-evidence.js';
+import {createStorage} from './storage-health.js';
 import { saveCurrent } from './fixtures/unified-model.js';
 
 const dimensions=['auto_memo','explicit_memory','maintain','forget','lookup','none','scope_session','scope_project','scope_system','scope_unspecified','dependent_assent','memory_offer','guard_private','guard_no_store'];
@@ -45,7 +47,8 @@ async function fixture(t,{apiKey='fixture'}={}) {
     const db=new DatabaseSync(join(store,name),{readOnly:true});try{return db.prepare('SELECT text FROM notes ORDER BY id').all().map(r=>r.text);}finally{db.close();}}
   t.after(()=>assert.deepEqual(passive,[],'tagger must never run as a fallback'));
   const reply=(s,text)=>hooks['session/event'](s,{type:'assistant/message',seq:++seq,surfaceOp:'append',data:{message:{id:'a'+seq,role:'assistant',source:{kind:'model'},content:[{type:'text',text}]}}});
-  return {calls,workers,notices,reader,say,reply,files,rows,a:session('writer','first'),b:session('sibling','first'),c:session('new-project','second')};
+  const storage=createStorage(ctx);
+  return {candidates:()=>projectEvidence(storage.store,storage.listKeys,Date.now()),calls,workers,notices,reader,say,reply,files,rows,a:session('writer','first'),b:session('sibling','first'),c:session('new-project','second')};
 }
 function checkTurn(batch,text){assert.equal(batch.length,1,'one classifier request per new human turn');const [req]=batch;
   assert.equal(req.method,'POST');assert.equal(req.path,'/v1/systemone');assert.deepEqual(Object.keys(req.questions).sort(),[...dimensions].sort());
@@ -57,10 +60,11 @@ test('one HTTP decision for action and destination; SQLite and fresh-session rec
   for(const [text,dest] of [[global,'system'],[sessionOnly,'session'],[local,'unspecified']]){
     checkTurn(await h.say(h.a,text,{maintain:.98,explicit_memory:.97,['scope_'+dest]:.97}),text);
   }
-  assert.deepEqual(h.workers,[global,sessionOnly,local]);assert.deepEqual(h.rows(h.a,'system'),[global]);assert.deepEqual(h.rows(h.a,'session'),[sessionOnly]);assert.deepEqual(h.rows(h.a,'project'),[local]);
-  for(const [s,visible] of [[h.a,[global,sessionOnly,local]],[h.b,[global,local]],[h.c,[global]]]){
+  assert.deepEqual(h.workers,[global,sessionOnly,local]);assert.deepEqual(h.rows(h.a,'system'),[]);assert.deepEqual(h.rows(h.a,'session'),[sessionOnly]);assert.deepEqual(h.rows(h.a,'project'),[global,local]);
+  for(const [s,visible] of [[h.a,[global,sessionOnly,local]],[h.b,[global,local]],[h.c,[]]]){
     const before=h.calls.length,rows=await h.reader.recall(s,'之前的约定是什么？');
     assert.deepEqual(rows.map(r=>r.text).sort(),[...visible].sort());
+    if(!visible.length){assert.equal(h.calls.length,before);continue;}
     const [req]=h.calls.slice(before);assert.equal(req.path,'/v1/systemone');assert.equal(Object.keys(req.questions).length,visible.length);
     for(const text of [global,sessionOnly,local])assert.equal(JSON.stringify(req.questions).includes(text),visible.includes(text));
   }
@@ -101,4 +105,20 @@ test('same assent: ordinary implementation offer is silent; an affirmed memory o
     if(offer<.5){assert.deepEqual(h.notices,[]);assert.deepEqual(h.workers,[]);}
   }
   assert.deepEqual(h.workers,[text]);
+});
+
+test('ordinary project writes are silent; global candidates need both scope and a matching current human quote',async t=>{
+  const h=await fixture(t);
+  const scores={maintain:.98,explicit_memory:.02,auto_memo:.02};
+  const local='本仓库约定使用中文标题。',unproven='标题默认采用中文。',global='所有项目都先给出结论。';
+  await h.say(h.a,local,{...scores,scope_project:.96});
+  await h.say(h.a,unproven,{...scores,scope_system:.96});
+  assert.equal(h.candidates().eligible,false);
+  await h.say(h.a,global,{...scores,scope_system:.97});
+  assert.deepEqual(h.rows(h.a,'project'),[local,unproven,global]);
+  assert.deepEqual(h.rows(h.a,'system'),[]);assert.deepEqual(h.notices,[]);
+  assert.deepEqual(h.candidates().refs.filter(n=>n.explicit>=0).map(n=>n.text),[global]);
+  assert.equal(h.candidates().eligible,true);
+  await h.say(h.a,'也许项目用英文？',{...scores,scope_project:.96,maintain:.62});
+  assert.deepEqual(h.notices,[]);assert.equal(h.workers.length,3);
 });

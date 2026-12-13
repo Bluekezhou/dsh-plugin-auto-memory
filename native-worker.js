@@ -81,7 +81,7 @@ export function createNativeWorker(ctx,registry){
       const memo=options.autoMemo?{triggerSeq,latestAssistantSeq:options.latestAssistantSeq}:null;
       gate=createGate({childId,opened,shown,alias,stats,deadline,isCurrent:live,memo});gates.set(childId,gate);
       signal.addEventListener('abort',abort,{once:true});
-      const task={request:text,triggerSeq,known:shown,...(linked?{sessionPath:evidence.path}:{selectedSeq:anchor}),limits:memo?memoInstructions:limitsText};
+      const task={request:text,triggerSeq,known:shown,...(linked?{sessionPath:evidence.path}:{selectedSeq:anchor}),limits:memo?memoInstructions:options.autoProject?`${limitsText} Only save a durable project convention or a stable cross-project preference explicitly established by this human. Cite the current user wording including any global scope. Never infer permission or store a one-off task, approval, credential, assistant suggestion or progress. Skip if uncertain; never ask.`:limitsText};
       activation=await subagents.startActivation({parent,childId,provider:'spawn',delivery:'caller',agentPreset:MEMORY_PRESET_ID,label:'整理会话记忆',signal,agentOptions:{provider,model},maxDepth:(parent.session?.header?.delegationDepth??0)+1,outputSchema:structuredClone(memo?memoSchema:schema),prompt:[{type:'text',text:JSON.stringify(task)}]});
       // Cancellation can arrive during publication, before we have its handle.
       if(!live()||activation.childId!==childId){activation.result.catch(()=>{});return skip('unavailable');}

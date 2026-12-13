@@ -35,18 +35,7 @@ export function createIntentRouter({optionsFor,signal,analysis,classifier=classi
       if(action==='ambiguous') {
         const scores=metrics.scores;
         const s=metrics.scopeScores;
-         // Confirmation-only band; this path cannot itself create a write grant.
-         if(scores && s && ['below_threshold','close_scores'].includes(metrics.reason) &&
-             scores.maintain>=.60 && scores.maintain>scores.none &&
-             scores.maintain-Math.max(scores.lookup,scores.forget)>=.15 && s.system>=.75 &&
-             s.system-Math.max(s.session,s.project,s.unspecified)>=.10 && text.length<=360)
-           return {action:'confirm-global-maintenance'};
-         // A probable but unconfirmed durable statement in any tier: offer a save
-         // prompt instead of silently dropping it. It still needs a user confirmation.
-         if(scores && ['below_threshold','close_scores'].includes(metrics.reason) &&
-             scores.maintain>=.55 && scores.maintain>scores.none &&
-             scores.maintain-Math.max(scores.lookup,scores.forget)>=.15 && text.length<=800)
-           return {action:'confirm-maintenance',...(resolvedTier(s)??{}),...(subject?{topic:subject}:{})};
+         // Weak write scores are neither authority to save nor a reason to interrupt.
          if(!scores || metrics.reason!=='close_scores') return {action:'none'};
         const [first,second,third]=['maintain','forget','lookup'].sort((a,b)=>scores[b]-scores[a]);
         // A question is answered by the main agent and auto-recall, never by a prompt:

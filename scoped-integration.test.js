@@ -24,8 +24,8 @@ test('scope filtering precedes model egress; only an explicit active session not
  const h=setup(t),notes=['本次测试不执行删除。','这个项目使用手工验证。','所有项目统一使用中文。'];
  for(const [i,text] of notes.entries())await h.save(h.a,['记住本次会话的测试要求：','记住这个项目的测试要求：','记住所有项目都使用这个惯例：'][i]+text,text,false,['session','project','system'][i]);
  assert.equal(h.notices.filter(s=>s.includes('已新增')).length,3,JSON.stringify(h.notices));
- for(const [agent,scopes] of [[h.a,['session','project','system']],[h.b,['project','system']],[h.c,['system']]]){
-   await h.reader.recall(agent.session,'测试');assert.deepEqual(h.queries.at(-1).rows.map(r=>r.scope),scopes);
+ for(const [agent,scopes] of [[h.a,['session','project','project']],[h.b,['project','project']],[h.c,[]]]){
+   const rows=await h.reader.recall(agent.session,'测试');assert.deepEqual(rows.map(r=>r.scope),scopes);
  }
  assert.deepEqual(h.reader.readPinned(h.b.session),[]);assert.deepEqual(h.reader.readPinned(h.a.session).map(r=>r.text),[notes[0]]);
  const revised='本次测试允许只读检查。';await h.save(h.a,'记住本次会话的更新：'+revised,revised,true,'session');

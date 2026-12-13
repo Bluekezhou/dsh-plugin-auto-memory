@@ -1,15 +1,12 @@
-import { isDreamSession, scopeKeys } from './scopes.js';
 import { KEY_PATTERN, parseDreamUpdate, withDreamUpdate } from './dream-settings.js';
 import { listRuns, readState, UNDO_MS } from './dream-store.js';
 import { HttpError, reply, checkWrite } from './task-web.js';
 
-// Owner-only route of the Dream: settings, the lists that wait for a decision, run
-// history with undo, and what a business conversation shows. Confirming and undoing
-// are the owner's acts; the model never calls this route.
-const PATH = '/api/auto-memory/dream', MAX_BODY = 8 * 1024, NOTICE_MS = 48 * 3600_000;
+// Owner-only settings and history. Legacy pending runs can still be resolved here.
+const PATH = '/api/auto-memory/dream', MAX_BODY = 8 * 1024;
 const validId = s => typeof s === 'string' && s.length > 0 && s.length <= 256 && !/[\s\x00-\x1f\x7f]/u.test(s);
-const publicConfig = ({ enabled, minHours, minSessions, cadence, confirm }) => ({ enabled, minHours, minSessions, cadence, confirm });
-const counts = ops => Object.fromEntries(['merge', 'rewrite', 'retire', 'promote'].map(k => [k, ops.filter(o => o.op === k && ['applied', 'accepted'].includes(o.state)).length]));
+const publicConfig = ({ enabled, minHours, minSessions, cadence }) => ({ enabled, minHours, minSessions, cadence });
+const counts = ops => Object.fromEntries(['merge', 'rewrite', 'retire', 'promote', 'reinforce'].map(k => [k, ops.filter(o => o.op === k && ['applied', 'accepted'].includes(o.state)).length]));
 const ints = v => {
   if (v === undefined) return [];
   if (!Array.isArray(v) || v.length > 64 || !v.every(n => Number.isSafeInteger(n) && n >= 0)) throw new HttpError(400);
@@ -35,20 +32,6 @@ export function installDreamWeb(ctx, { store, listKeys, readConfig, modifyConfig
     undoable: !r.undoneAt && r.operations.some(o => ['applied', 'accepted'].includes(o.state)) && r.finishedAt > now() - UNDO_MS });
   const rowsOf = key => store(key, false, db => listRuns(db, 30)) ?? [];
   const waiting = r => r.status === 'pending' && (!r.expiresAt || r.expiresAt > now());
-
-  /** What a business conversation shows: a list that waits for the owner, and its project's last committed Dream. */
-  async function dock(sessionId) {
-    const session = ctx.get?.('agents')?.get(sessionId)?.session;
-    const keys = session && !isDreamSession(session) ? scopeKeys(session) : undefined;
-    if (!keys?.project) return {};
-    const { config } = await readConfig();
-    const system = rowsOf('system').find(waiting), project = rowsOf(keys.project).find(waiting);
-    const notice = rowsOf(keys.project).find(r => ['committed', 'partially-applied'].includes(r.status) && !r.undoneAt && !r.acknowledged && r.finishedAt > now() - NOTICE_MS);
-    const list = system ?? project, snoozed = config.snoozeUntil > now();
-    return { ...(snoozed && { snoozed }),
-      ...(list && !snoozed && { pending: { key: system ? 'system' : keys.project, ...dream.pendingView(list) } }),
-      ...(notice && { notice: { key: keys.project, ...runView(notice) } }) };
-  }
 
   async function snapshot() {
     const { config, tasks } = await readConfig();
@@ -80,8 +63,9 @@ export function installDreamWeb(ctx, { store, listKeys, readConfig, modifyConfig
       if (!['GET', 'POST'].includes(req.method)) throw new HttpError(405);
       if (req.method === 'GET') {
         const q = new URL(req.url, 'http://localhost').searchParams, sessionId = q.get('sessionId');
-        if (q.size > 1 || (sessionId !== null && !validId(sessionId))) throw new HttpError(400);
-        return reply(res, 200, sessionId ? await dock(sessionId) : await snapshot());
+        if (q.size && (q.size !== 1 || !validId(sessionId))) throw new HttpError(400);
+        // Older conversation docks may still poll. Never send them history or prompts.
+        return reply(res, 200, sessionId ? {} : await snapshot());
       }
       checkWrite(req.headers, 'x-auto-memory-dream');
       if (req.url !== PATH) throw new HttpError(400);

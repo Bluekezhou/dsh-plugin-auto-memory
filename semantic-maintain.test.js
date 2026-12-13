@@ -63,14 +63,15 @@ test('all writes including local-rule phrases require a complete out-of-band gra
   }
   assert.deepEqual(h.calls,[]);assert.deepEqual(h.stores,[]);
 });
-test('authority is the classified domain; never read foreign notes, evidence, or receipt content',async t=>{
+test('global proposals stay project-bound; never read foreign notes, evidence, or receipt content',async t=>{
   for(const [scope,scopeSource] of [['session','explicit'],['system','confirmed'],['project','default']]){
     const h=fixture(t);for(const domain of ['session','project','system'])h.seed(domain);h.stores.length=0;
+    const dest=scope==='system'?'project':scope;
     const hint={...routed(scope,scopeSource),replyId:'confirmed-message'};
     const text='这个名字以后用青杉，可以吗？';h.save(after,text);await h.run(text,hint);
     assert.equal(h.calls[0].request,text);assert.equal(h.calls[0].known.length,1);assert.equal(h.events.at(-1).reason,'committed');
-    assert.deepEqual(h.recipients,['confirmed-message']);await h.run(text,hint);assert.equal(h.calls.length,3);assert.ok(h.reads.filter(r=>r.key!==h.keys[scope]).every(r=>["SELECT 1 FROM sqlite_master WHERE type='table' AND name='curated_requests'",'SELECT 1 FROM curated_requests WHERE request_id=?'].includes(r.sql)));
-    assert.equal(h.dbFor(scope).prepare('select message_id from curated_versions where text=?').get(after).message_id,'u2');
+    assert.deepEqual(h.recipients,['confirmed-message']);await h.run(text,hint);assert.equal(h.calls.length,3);assert.ok(h.reads.filter(r=>r.key!==h.keys[dest]).every(r=>["SELECT 1 FROM sqlite_master WHERE type='table' AND name='curated_requests'",'SELECT 1 FROM curated_requests WHERE request_id=?'].includes(r.sql)));
+    assert.equal(h.dbFor(dest).prepare('select message_id from curated_versions where text=?').get(after).message_id,'u2');
   }
 });
 test('revoked grant while extracting cannot write or reply to the superseded turn',async t=>{

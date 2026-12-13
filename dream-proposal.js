@@ -1,3 +1,4 @@
+import { support, permission } from './dream-evidence.js';
 import { isSafe } from './engine.js';
 import { normalize } from './curated-store.js';
 import { LIMITS, noteIssue, validTags } from './proposal.js';
@@ -6,18 +7,18 @@ import { fingerprint, legacyFingerprint } from './dream-store.js';
 export const DREAM_LIMITS = Object.freeze({ operations: 12, mergeMin: 2, mergeMax: 6, summaryMax: 400, rejections: 3 });
 export const dreamLimitsText = `operations: at most ${DREAM_LIMITS.operations}; every memory id may be a target of only one operation and a memory named in "by" may not be a target; ` +
   `merge: ${DREAM_LIMITS.mergeMin}-${DREAM_LIMITS.mergeMax} writable model summaries; rewrite: one writable model summary; retire: one writable memory; ` +
-  `promote: suggest a system-wide memory (always waits for the user's confirmation); ` +
+  `Only in a system Dream: promote a general preference, or reinforce a writable system note named in by with new evidence. Cite every project target: 3 independent projects and sessions or one explicitlyGlobal quote. Leave projects intact. Demote a prior promotion using retire reason project-only. No permissions, local details, unresolved conflicts or implicit grants. ` +
   `text: one note of ${LIMITS.textMin}-${LIMITS.textMax} characters describing the rule in words, no runnable commands, credentials or private-file references; ` +
   `tags: ${LIMITS.tagsMin}-${LIMITS.tagsMax}, each 1-${LIMITS.tagMax} characters; sources: ${LIMITS.sourcesMin}-${LIMITS.sourcesMax} picks {note, quote} where quote is a quote id (q1, q2, ...) that read_memory showed for that note; summary: 1-${DREAM_LIMITS.summaryMax} characters.`;
 
-const REASONS = { rewrite: ['absolute-date', 'tighten', 'retag'], retire: ['duplicate', 'superseded', 'stale'] };
+const REASONS = { rewrite: ['absolute-date', 'tighten', 'retag'], retire: ['duplicate', 'superseded', 'stale','project-only'] };
 const datePattern = /(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{4}\/\d{1,2}\/\d{1,2})/u;
 const hints = {
   batch: 'hasMore must be boolean; use true only with a full batch at the current operationBudget',
   shape: 'pass {summary, operations}; each operation is {op, targets, text?, tags?, sources?, reason?, by?} with targets a list of memory ids from dream_status',
   summary: `summary must be 1-${DREAM_LIMITS.summaryMax} plain characters`,
   'too-many': `submit at most ${DREAM_LIMITS.operations} operations; keep the most valuable ones`,
-  op: 'op must be merge, rewrite, retire or promote',
+  op: 'op must be merge, rewrite, retire, promote or reinforce',
   unknown: 'every target and "by" must be an id listed by dream_status',
   'read-only': 'memories marked readonly may only be named in "by" (or as promote targets in a system Dream); they cannot be changed here',
   'targets-count': 'merge needs 2-6 targets; rewrite and retire need exactly one',
@@ -36,7 +37,8 @@ const hints = {
   'date-missing': 'an absolute-date rewrite must contain an explicit date such as 2026-12-08, and its target must have a known recorded date',
   'duplicates-active': 'the new text equals another active memory; retire this one as its duplicate instead',
   resurrects: 'the new text equals a memory that was retired before; do not bring it back',
-  'promote-targets': 'promote in a project Dream takes 1-6 writable summaries; in a system Dream it takes readonly project memories from at least two projects',
+  'promotion-proof': 'Read and cite each target, three distinct projects and sessions or one explicitlyGlobal human quote. Do not promote authorizations or project-specific details.',
+  'promote-targets': 'only a system Dream may promote or reinforce, using 1-4 read-only project summaries with independent user quotes from three projects or a host-marked global quote',
 };
 export const dreamHint = check => hints[check] ?? 'the operations do not match the required format';
 
@@ -72,14 +74,20 @@ export function validateDream(args, ctx) {
   for (const [index, raw] of args.operations.entries()) {
     if (!fields(raw, ['op', 'targets', 'text', 'tags', 'sources', 'reason', 'by']) || !Array.isArray(raw.targets) || !raw.targets.every(t => typeof t === 'string')) return reject('shape', index);
     const a = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== null && v !== undefined));
-    if (!['merge', 'rewrite', 'retire', 'promote'].includes(a.op)) return reject('op', index);
+    if (!['merge', 'rewrite', 'retire', 'promote', 'reinforce'].includes(a.op)) return reject('op', index);
     const targets = a.targets.map(id => notes.get(id));
     if (targets.some(t => !t)) return reject('unknown', index);
     if (new Set(a.targets).size !== a.targets.length) return reject('target-twice', index);
-    const systemPromote = a.op === 'promote' && scope === 'system';
+    const systemPromote = ['promote','reinforce'].includes(a.op);
     if (systemPromote) {
-      if (targets.length < 2 || targets.length > DREAM_LIMITS.mergeMax || targets.some(t => t.writable || t.kind !== 'curated' || t.project === undefined) ||
-          new Set(targets.map(t => t.project)).size < 2) return reject('promote-targets', index);
+      if (scope!=='system' || !targets.length || targets.length>LIMITS.sourcesMax ||
+          targets.some(t=>t.writable || t.kind!=='curated' || !t.key || t.project===undefined)) return reject('promote-targets',index);
+      if(a.op==='reinforce') {
+        const by=notes.get(a.by);
+        if(!by?.writable || by.kind!=='curated' || !opened.has(a.by) || targeted.has(a.by) || named.has(a.by))return reject('by-required',index);
+        a.text=by.text; a.tags=by.tags;
+        named.add(a.by);
+      }
     } else {
       if (targets.some(t => !t.writable)) return reject('read-only', index);
       const [min, max] = { merge: [2, 6], rewrite: [1, 1], retire: [1, 1], promote: [1, 6] }[a.op];
@@ -91,9 +99,12 @@ export function validateDream(args, ctx) {
     if (a.op === 'retire') {
       if (!REASONS.retire.includes(a.reason)) return reject('reason', index);
       op.reason = a.reason;
-      if (a.reason !== 'stale') {
+      if(a.reason==='project-only' && (scope!=='system'|| !targets[0].promoted || !opened.has(a.targets[0])))return reject('reason',index);
+      if (!['stale','project-only'].includes(a.reason)) {
         const by = typeof a.by === 'string' ? notes.get(a.by) : undefined;
         if (!by || a.targets.includes(a.by)) return reject('by-required', index);
+        // A general preference cannot replace its own project evidence (or vice versa).
+        if(!by.writable){dropped.push({...op,state:'dropped',reason:'cross-scope'});continue;}
         if (targeted.has(a.by)) return reject('by-targeted', index);
         if (a.reason === 'superseded' && !(by.recordedAt && targets[0].recordedAt && by.recordedAt > targets[0].recordedAt)) return reject('by-order', index);
         op.by = a.by; named.add(a.by);
@@ -122,15 +133,25 @@ export function validateDream(args, ctx) {
           if (!quotes.some(q => q.note === s.note && q.index === n)) quotes.push({ note: s.note, index: n });
         }
         if (a.op === 'merge' && new Set(quotes.map(q => q.note)).size < Math.min(2, targets.filter(t => t.sources.length).length)) return reject('sources-spread', index);
+        if(systemPromote){
+          if(!support(targets,quotes) || permission.test(a.text) || literals(a.text).some(l=>l.includes('/')))return reject('promotion-proof',index);
+          if(a.op==='reinforce')op.by={id:a.by,version:notes.get(a.by).version};
+        }
         op.quotes = quotes;
       }
       // The new text may not equal another live memory in the partition it lands in, nor a retired one.
       const landing = a.op === 'promote' ? [...notes.values()].filter(n => n.system) : [...notes.values()].filter(n => n.writable);
-      if (landing.some(n => !a.targets.includes(n.id) && normalize(n.text) === key)) return reject('duplicates-active', index);
-      if (a.op !== 'promote' && retired.has(key)) return reject('resurrects', index);
+      if (a.op!=='reinforce' && landing.some(n => !a.targets.includes(n.id) && normalize(n.text) === key)) return reject('duplicates-active', index);
+      if (a.op!=='reinforce' && retired.has(key)) return reject('resurrects', index);
     }
     a.targets.forEach(id => targeted.add(id));
-    op.pending = a.op === 'promote' || needsReview(op);
+    // Never weaken a constraint merely because confirmation dialogs are off.
+    const sensitive=!systemPromote && (a.op==='retire'
+      ? (a.reason==='stale' && (!opened.has(a.targets[0]) || guarded.test(targets[0].text))) ||
+        (a.by && guarded.test(targets[0].text) && normalize(targets[0].text)!==normalize(notes.get(a.by).text))
+      : needsReview(op));
+    if(sensitive){dropped.push({...op,state:'dropped',reason:'sensitive'});continue;}
+    op.pending=false;
     op.fingerprint = fingerprint(op);
     if (suppressed.has(op.fingerprint) || (op.op==='promote' && suppressed.has(legacyFingerprint(op)))) { dropped.push({ ...op, state: 'dropped', reason: 'declined-before' }); continue; }
     out.push(op);

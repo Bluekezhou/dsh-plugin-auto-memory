@@ -235,7 +235,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
       const isCurrent = () => alive() && eligible(session,original.event);
       if (!isCurrent()) return true;
       if (action !== 'forget') {
-        await onIntent?.({action,...query,...(result.autoMemo===true && {autoMemo:true})},{...original,replyId:m.id,isCurrent,...(ticket && {fromTask:true})});
+        await onIntent?.({action,...query,...(result.autoMemo===true && {autoMemo:true}),...(result.autoProject===true && {autoProject:true})},{...original,replyId:m.id,isCurrent,...(ticket && {fromTask:true})});
         return true;
       }
       if (!topic) {

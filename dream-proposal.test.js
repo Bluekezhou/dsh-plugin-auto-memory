@@ -41,21 +41,20 @@ test('merges cite read quotes of at least two targets and never resurrect or dup
   assert.equal(check([merge({ targets: ['m_a'] })]), 'targets-count');
 });
 
-test('promotion: one project memory may be suggested; a system Dream needs two projects', () => {
+test('project Dreams cannot promote; a system Dream requires independent projects', () => {
   const p = { op: 'promote', targets: ['m_a'], text: 'Rule A everywhere.', tags: ['t'], sources: [{ note: 'm_a', quote: 'q1' }] };
   const ok = validateDream({ summary: 's', operations: [p] }, { scope: 'project', notes, opened: new Set(['m_a']) });
-  assert.equal(ok.ok, true);
-  assert.equal(ok.value.operations[0].pending, true);
+  assert.equal(ok.check,'promote-targets');
   const refs = new Map([note('p1:m_a', 'A.', { writable: false, project: 1 }), note('p1:m_b', 'B.', { writable: false, project: 1 })]);
   const sys = validateDream({ summary: 's', operations: [{ ...p, targets: ['p1:m_a', 'p1:m_b'], sources: [{ note: 'p1:m_a', quote: 'q1' }] }] }, { scope: 'system', notes: refs, opened: new Set(['p1:m_a']) });
   assert.equal(sys.check, 'promote-targets');
 });
 
-test('sensitive merges and changed literals require review; retagging alone does not', () => {
+test('sensitive merges and changed literals stay untouched; retagging alone does not', () => {
   const checkReview = (before, text, pending) => {
     const result = validateDream({ summary: 'Check.', operations: [{ op: 'rewrite', targets: ['x'], text, tags: ['new'], reason: 'retag' }] },
       { scope: 'project', notes: new Map([note('x', before)]) });
-    assert.equal(result.value.operations[0].pending, pending);
+    assert.equal(result.value.dropped[0]?.reason==='sensitive',pending);
   };
   checkReview('Wait 15 minutes.', 'Wait 5 minutes.', true);
   checkReview('Use /var/tmp here.', 'Use /tmp here.', true);
@@ -63,5 +62,5 @@ test('sensitive merges and changed literals require review; retagging alone does
   const result = validateDream({ summary: 'Merge.', operations: [{ op: 'merge', targets: ['x', 'y'], text: 'Restart freely.', tags: ['t'],
     sources: [{ note: 'x', quote: 'q1' }, { note: 'y', quote: 'q1' }] }] },
     { scope: 'project', notes: new Map([note('x', 'Restart only with approval.'), note('y', 'Restart on request.')]), opened: new Set(['x', 'y']) });
-  assert.equal(result.value.operations[0].pending, true);
+  assert.equal(result.value.dropped[0].reason,'sensitive');
 });

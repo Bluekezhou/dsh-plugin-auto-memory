@@ -47,7 +47,7 @@ const questions = Object.fromEntries([
 // an explicit storage request. Ask both in the same transaction as the vetoes.
 const directQuestions = {
   ...questions,
-  explicit_memory: question('Does the user explicitly request a change to stored memory (save, update, remember or forget), rather than just setting or cancelling a working agreement? “记住这条约定” and “之前那个不用记了” count. Also count an unambiguous standing repository-wide or cross-project convention such as “这个仓库统一使用 pnpm” but never a task or session exception. “这轮你负责评审”, “以后都用 pnpm” and “取消只读限制” alone do NOT. Merely talking about memory is not a request.' + context),
+  explicit_memory: question('Does the user explicitly request a change to stored memory (save, update, remember or forget), rather than just setting or cancelling a working agreement? “记住这条约定” and “之前那个不用记了” count. Do not count working conventions, even repository-wide or global ones, unless the user asks for storage. “这轮你负责评审”, “以后都用 pnpm” and “取消只读限制” alone do NOT. Merely talking about memory is not a request.' + context),
   auto_memo: question('Without asking for a memory operation, does the user establish, replace or revoke a specific working agreement that will matter on later turns, even just in this session? Include ongoing responsibilities, boundaries, goals, preferences and decisions: “本会话你只做审查，不改代码”, “这轮目标是让离线导入可用”, “改用方案 B”, “之前的只读要求取消”. A short “好” counts ONLY when it clearly adopts a concrete ongoing agreement in previous_assistant_message. Never infer assent from active_memos alone. Exclude standing repository-wide or cross-project conventions, progress, one-off work, temporary exceptions, permissions (including tool access), approval to proceed, ambiguous acknowledgments, questions, examples and proposals the user has not adopted. An explicit request to store or delete a memory is NOT this.' + context),
 };
 // Host-controlled mode, not a token supplied inside user_message. The same
@@ -160,6 +160,10 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, activeM
       if (supported && guardScores.no_store<NO_STORE && guardScores.private<PRIVATE_VETO) {
         result=resolveScope('maintain',scopeScores);reason=result.action==='scope-clarify'?'ambiguous_scope':'accepted';
       } else {result={action:'none'};reason=guardScores.private>=PRIVATE_VETO?'private':'dependent_assent';}
+    } else if (!explicit && all.explicit_memory<.5 && all.auto_memo<.5 && action==='maintain' &&
+        scores.maintain>=.90 && all.none<.45 && ['project','system'].includes(resolvedTier(scopeScores)?.scope) &&
+        resolvedTier(scopeScores).scopeSource==='explicit') {
+      result={action:'maintain',...resolvedTier(scopeScores),autoProject:true};reason='accepted';
     } else if (!explicit && ['maintain','forget','ambiguous'].includes(action)) {
       // Weak implicit signals must not generate an action/scope confirmation.
       result={action:'none'}; reason='insufficient_signal';
