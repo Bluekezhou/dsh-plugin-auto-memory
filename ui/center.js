@@ -1,7 +1,7 @@
 const centerCss = `
   .am-center{box-sizing:border-box;min-width:0;color:var(--dsw-alias-label-primary);font:var(--dsw-font-s-14);line-height:1.55;overflow-wrap:anywhere}
   .am-pane{height:100%;overflow:auto;overscroll-behavior:contain;padding:0 16px 24px;scrollbar-gutter:stable}
-  .am-center .am-bar{display:flex;align-items:center;gap:8px;justify-content:space-between;margin:14px 0}
+  .am-center .am-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between;margin:14px 0}
   .am-center .am-bar label{display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-secondary)}
   .am-center .am-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:10px 0;border-bottom:1px solid var(--dsw-alias-border-l2);margin-bottom:14px}
   .am-center :is(button,input,select,textarea){box-sizing:border-box;min-width:0;max-width:100%;color:inherit;font:inherit}
@@ -47,6 +47,16 @@ function CenterSettings({current,t}) {
   const sessionId=React.useSyncExternalStore(fn=>current.subscribe(fn),()=>current.getSnapshot().key);
   return h('div',null,h('h3',null,t('centerTitle')),sessionId?h(MemoryCenter,{sessionId,key:sessionId,t,settings:true}):h('p',{className:'hint'},t('centerSession')));
 }
+function memoryKindLabel(kind, lang, translate) {
+  if(kind==='model-summary')return translate('memoSummary');
+  if(kind==='explicit')return translate('memoExplicit');
+  if(kind==='original')return lang==='zh'?'用户原话':'Original';
+  return lang==='zh'?'整理记忆':'Curated';
+}
+function centerHintKey(page,scope,mode) {
+  if(page!=='library'||scope!=='session')return 'centerHint';
+  return mode==='standard'?'memoHint':'memoInactive';
+}
 function MemoryCenter({sessionId,t,settings=false}) {
   const [page,setPage]=React.useState(settings?'policy':'library');
   const [scope,setScope]=React.useState('project');
@@ -58,7 +68,7 @@ function MemoryCenter({sessionId,t,settings=false}) {
     {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel,workspaces:WorkspacesPanel};
   const names=settings?(zh?['隐私与预算','备份与迁移','评测与试跑']:['Privacy & limits','Backups','Evaluation']):
     (zh?['记忆库','召回','学习建议','工作区']:['Library','Recall','Suggestions','Workspace']);
-  const scopes=zh?{session:'会话',project:'项目',workspace:'工作区',system:'系统'}:{session:'Session',project:'Project',workspace:'Workspace',system:'System'};
+  const scopes=zh?{session:t('memoScope'),project:'项目',workspace:'工作区',system:'系统'}:{session:t('memoScope'),project:'Project',workspace:'Workspace',system:'System'};
   const modes=zh?{standard:'标准',explicit:'显式维护',local:'仅本地',paused:'暂停'}:{standard:'Standard',explicit:'Explicit',local:'Local only',paused:'Paused'};
   const dirty=React.useRef(false);
   const [target,setTarget]=React.useState(null);
@@ -91,6 +101,6 @@ function MemoryCenter({sessionId,t,settings=false}) {
     failure?h('p',{role:'alert'},failure,h('button',{type:'button',onClick:refresh},t('retry'))):!info?h('p',{role:'status'},t('centerLoading')):h(React.Fragment,null,
       h('nav',{className:'am-tabs','aria-label':t('centerTitle')},Object.keys(panels).map((name,i)=>h('button',{key:name,type:'button','aria-pressed':name===page,onClick:()=>{if(page!==name)navigate(()=>{if(['policy','reflection','workspaces'].includes(name))setScope('project');setPage(name);});}},names[i]))),
       h('div',{className:'am-bar'},fixed?h('small',null,page==='policy'?t('centerSessionPolicy'):scopes.project):h('label',null,zh?'范围':'Scope',h('select',{value:scope,onChange:e=>navigate(()=>setScope(e.target.value))},info.scopes.map(k=>h('option',{value:k,key:k},scopes[k])))),h('small',null,modes[info.mode])),
-      !settings&&h('p',{className:'am-muted'},t('centerHint')),
-      h('div',{className:'am-body'},h(panels[page],{key:`${page}:${scope}:${revision}`,call,scope,sessionId,lang,refresh,dirty,target,inspect:row=>navigate(()=>{setTarget(row);setPage('library');})}))));
+      !settings&&h('p',{className:'am-muted'},page==='library'&&scope==='project'&&info.scopes.includes('session')&&t('memoDiscover')+' ',t(centerHintKey(page,scope,info.mode))),
+      h('div',{className:'am-body'},h(panels[page],{key:`${page}:${scope}:${revision}`,call,scope,sessionId,lang,translate:t,refresh,dirty,target,inspect:row=>navigate(()=>{setTarget(row);setPage('library');})}))));
 }

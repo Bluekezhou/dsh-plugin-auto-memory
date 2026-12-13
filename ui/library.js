@@ -1,5 +1,6 @@
-function LibraryPanel({ call, lang, dirty, target }) {
+function LibraryPanel({ call, lang, dirty, target, scope, translate }) {
   const t = (zh, en) => lang === 'zh' ? zh : en;
+  const memo = scope === 'session';
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('all');
   const [result, setResult] = React.useState(null), [detail, setDetail] = React.useState(null);
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [notice, setNotice] = React.useState('');
@@ -16,7 +17,7 @@ function LibraryPanel({ call, lang, dirty, target }) {
     original:t('用户原话','Original'), summary:t('模型摘要','Summary'), owner:t('用户编辑','Owner edit'), import:t('导入','Import'),
     workspace:t('工作区派生','Workspace derivative'), dream:'Dream', user:t('用户','User'), assistant:t('助手','Assistant'), tool:t('工具','Tool'), file:t('文件','File'),
   };
-  const badges = item => h('small', null, [item.kind === 'original' ? names.original : t('整理记忆','Curated'), 'v'+item.version,
+  const badges = item => h('small', null, [memoryKindLabel(item.kind, lang, translate), 'v'+item.version,
     t('重要性 ','Importance ')+item.importance, item.locked && names.locked, item.archived && names.archived,
     item.expired && names.expired, item.validUntil && t('到期 ','Expires ')+date(item.validUntil), ...item.tags.map(s => '#'+s)].filter(Boolean).join(' · '));
   async function run(fn) {
@@ -27,7 +28,7 @@ function LibraryPanel({ call, lang, dirty, target }) {
   }
   async function list(page = 0, filter = status) {
     const data = await call('list', { query, status:filter, page });
-    setResult(data); setDetail(null); setDraft(null); setConfirm(null);
+    setResult({ ...data, unfiltered: !query.trim() && filter === 'all' }); setDetail(null); setDraft(null); setConfirm(null);
   }
   async function open(id, page = 0) {
     const d = await call('detail', { id, page });
@@ -56,14 +57,16 @@ function LibraryPanel({ call, lang, dirty, target }) {
   }
   function browse() {
     return h('div', { style:stack }, h('form', { style:row, onSubmit:e => { e.preventDefault(); run(() => list()); } },
-      h('input', { type:'search', maxLength:256, placeholder:t('搜索正文、标签或 ID','Search text, tag or ID'), 'aria-label':t('搜索记忆','Search memories'),
+      h('input', { type:'search', name:'query', autoComplete:'off', maxLength:256, placeholder:t('搜索正文、标签或 ID…','Search text, tag or ID…'), 'aria-label':t('搜索记忆','Search memories'),
         value:query, onChange:e => setQuery(e.target.value), style:{ flex:'1 1 160px', minWidth:0 } }),
       h('select', { value:status, disabled:busy, 'aria-label':t('状态','Status'), onChange:e => { const s = e.target.value; setStatus(s); run(() => list(0,s)); } },
         ...['all','active','locked','archived','expired'].map(s => h('option', { key:s, value:s }, names[s]))),
-      h('button', { type:'submit', disabled:busy }, t('搜索','Search'))),
-      result && h('small', null, result.total ? t(`共 ${result.total} 条，按重要性和新近程度排列`,`${result.total} memories, by importance then recency`) : t('没有匹配的记忆。','No matching memories.')),
+      h('button', { type:'submit', disabled:busy }, memo && !query.trim() ? t('刷新','Refresh') : t('搜索','Search'))),
+      result && h('small', {role:'status'}, result.total
+        ? t(`共 ${result.total} 条，按重要性和新近程度排列`,`${result.total} memories, by importance then recency`)
+        : memo && result.unfiltered ? translate('memoEmpty') : t('没有匹配的记忆。','No matching memories.')),
       ...(result?.rows || []).map(item => h('div', { key:item.id, style:box }, h('div', null, item.text), badges(item),
-        h('div', { style:row }, button(t('查看来源与管理','Sources & controls'), () => run(() => open(item.id)))))),
+        h('div', { style:row }, button(memo ? translate('memoReview') : t('查看来源与管理','Sources & controls'), () => run(() => open(item.id)))))),
       result && pager(result,result.total,list));
   }
   function manage() {
@@ -81,7 +84,7 @@ function LibraryPanel({ call, lang, dirty, target }) {
         h('div', { style:row }, button(t('确认','Confirm'),()=>confirm === 'withdraw' ? change('withdraw',{confirm:true}) : change('revert',{toVersion:confirm})),button(t('取消','Cancel'),()=>setConfirm(null)))) :
       h('div', { style:stack }, h('div', { style:row },
         button(n.locked ? t('解锁','Unlock') : t('锁定','Lock'),()=>change('lock',{locked:!n.locked})),
-        button(t('编辑','Edit'),()=>setDraft({text:n.text,tags:n.tags.join(', ')}),!editable),
+        button(memo ? t('编辑纠错','Correct memo') : t('编辑','Edit'),()=>setDraft({text:n.text,tags:n.tags.join(', ')}),!editable),
         button(n.archived ? t('恢复','Restore') : t('归档','Archive'),()=>change(n.archived?'restore':'archive'),n.locked),
         button(t('撤回','Withdraw'),()=>setConfirm('withdraw'),n.locked),
         h('label', null, t('重要性 ','Importance '),h('select',{disabled:busy||n.locked,value:n.importance,onChange:e=>change('importance',{importance:Number(e.target.value)})},
@@ -95,7 +98,7 @@ function LibraryPanel({ call, lang, dirty, target }) {
         v.hidden ? t('该版本未通过安全检查。','Version hidden by safety check.') : h('div',{style:stack},v.text,h('small',null,v.tags.join(' · ')),
           ...v.sources.map((s,i)=>h('div',{key:i},h('small',null,`${names[s.kind]} · ${s.origin} #${s.seq}`),h('div',null,'“'+s.quote+'”'))),
           editable && v.version<n.version && !draft && !confirm && h('div',{style:row},button(t('还原此版本','Restore version'),()=>setConfirm(v.version)))))),
-      !draft && !confirm && pager(detail,n.version,p=>open(n.id,p)));
+      !draft && !confirm && !until && pager(detail,n.version,p=>open(n.id,p)));
   }
   return h('section', { style:stack, 'aria-busy':busy }, error && h('div',{role:'alert'},error),
     h('div',{role:'status'},busy ? t('处理中…','Working…') : notice), n ? manage() : browse());

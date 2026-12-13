@@ -78,10 +78,11 @@ test('CLI: histograms, exact small latencies, near thresholds, clean output on p
   assert.equal(action.histogram.maintain[8],21); assert.equal(r.candidates['selection/candidates'].total,3);
 });
 
-test('one twelve-question router transaction produces one scored and sanitized decision', async t => {
+test('one fourteen-question router transaction produces one scored and sanitized decision', async t => {
   const {log,lines} = harness();
   const guardScores = {private:.05,no_store:.04};
-  const all = {dependent_assent:.02,memory_offer:.01,...scores, ...Object.fromEntries(Object.entries(scopeScores).map(([k,v])=>['scope_'+k,v])), ...Object.fromEntries(Object.entries(guardScores).map(([k,v])=>['guard_'+k,v]))};
+  const memoScores = {explicit_memory:.03,auto_memo:.96};
+  const all = {...memoScores,dependent_assent:.02,memory_offer:.01,...scores, ...Object.fromEntries(Object.entries(scopeScores).map(([k,v])=>['scope_'+k,v])), ...Object.fromEntries(Object.entries(guardScores).map(([k,v])=>['guard_'+k,v]))};
   const fetch = t.mock.method(globalThis,'fetch', async (_url, {body}) => {
     assert.deepEqual(Object.keys(JSON.parse(body).questions).sort(),Object.keys(all).sort());
     return Response.json({answers:Object.fromEntries(Object.entries(all).map(([k,noul])=>[k,{type:'noul',noul}]))});
@@ -89,7 +90,10 @@ test('one twelve-question router transaction produces one scored and sanitized d
   const route = createIntentRouter({analysis:log,optionsFor:async()=>({apiKey:'redacted-key'})});
   const decision = await route({mid:'unredacted-id',text:'以后项目代号统一用青杉。'});
   assert.equal(fetch.mock.callCount(),1); assert.equal(lines.length,1); assert.equal(decision.action,'maintain');
-  const record = parse(lines[0]); assert.ok(validRecord(record)); assert.equal(record.scopeSource,'explicit'); assert.equal(record.scope,'project');
+  const record = parse(lines[0]); assert.ok(validRecord(record)); assert.equal(record.scopeSource,'default'); assert.equal(record.scope,'session');
+  assert.equal(record.autoMemo,true); assert.deepEqual(record.memoScores,memoScores);
+  for (const fields of [{autoMemo:1},{action:'forget'},{scope:'project'},{addressed:true},{memoScores:{...memoScores,raw:'text'}},{memoScores:{...memoScores,auto_memo:1.1}}])
+    assert.equal(validRecord({...record,...fields}),false);
   assert.deepEqual(record.scores,scores); assert.deepEqual(record.scopeScores,scopeScores); assert.deepEqual(record.guardScores,guardScores);
   assert.equal(validRecord({...record,guardScores:{...guardScores,extra:1}}),false); assert.doesNotMatch(lines[0],/redacted|青杉|代号/);
   assert.deepEqual(record.assentScores,{dependent_assent:.02,memory_offer:.01}); assert.ok(!('addressed' in record) && !('operationScores' in record));

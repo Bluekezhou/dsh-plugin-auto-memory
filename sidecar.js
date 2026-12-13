@@ -1,3 +1,4 @@
+import { knownMemos, commitMemos, activePins } from './session-memo.js';
 import { createHash } from 'node:crypto';
 import { isSafe } from './engine.js';
 import { buildEvidence, isEvidenceText } from './evidence.js';
@@ -13,7 +14,7 @@ const hash = s => createHash('sha256').update(s).digest('hex');
 const assistantReference = /(?:上一条|前面|前一条|之前|刚才|上面).{0,12}(?:回答|回复|助手|模型输出)|(?:previous|last|earlier) (?:assistant |model )?(?:answer|response|reply|output)/iu;
 const lastAnswer = /(?:上一条|前一条|上一个).{0,8}(?:回答|回复)|(?:previous|last) (?:assistant |model )?(?:answer|response|reply)/iu;
 const validScope = h => h?.action === 'maintain' && h.classified === true && Object.hasOwn(scopes,h.scope) &&
-  (['explicit','confirmed'].includes(h.scopeSource) || (h.scopeSource === 'default' && h.scope === 'project'));
+  (h.autoMemo ? h.scope==='session' && h.scopeSource==='default' : ['explicit','confirmed'].includes(h.scopeSource) || (h.scopeSource === 'default' && h.scope === 'project'));
 function direct(s,e,input) {
   const m=e?.data;
   return e?.type==='user/message' && e.surfaceOp==='append' && e.sourceEventSeqs===undefined && Number.isSafeInteger(e.seq) && e.seq>=0 && s?.isOwnSeq?.(e.seq)===true &&
@@ -31,12 +32,12 @@ const diagnostics=new Map([['transport','会话模型调用失败或响应流未
 export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAnalysis,features,worker=createNativeWorker(ctx,registry),sessionReader,evidenceFor=buildEvidence,deadlineMs=WORKER_TIMEOUT_MS+30000}) {
   // The outer deadline must outlive the worker's own timeout plus log reading, so
   // a slow extraction is reported by the worker as `timeout`, not cut off here.
-  const pending=new WeakMap(), busy=new Map();
+  const pending=new WeakMap(), busy=new Map(), automatic=new WeakSet();
   const agentOf=s=>ctx.get?.('agents')?.get(s.id);
   const channel=(s,id,text)=>ctx.get?.('feishuInboundReceipts')?.channelOf?.(s,id) ?? (text.startsWith('【来自飞书】')?null:'web');
   async function handle(session,event,input,projectKey,hint) {
     if (!validScope(hint) || !direct(session,event,input)) return false;
-    const {scope}=hint, keys=scopeKeys(session), key=keys?.[scope], mid=event.data.id, replyId=taskUI?mid:(hint.replyId??mid);
+    const {scope,autoMemo}=hint, keys=scopeKeys(session), key=keys?.[scope], mid=event.data.id, replyId=taskUI?mid:(hint.replyId??mid);
     if(!key || keys.project!==projectKey)return false;
     const agent=agentOf(session), control=new AbortController();
     const origin=channel(session,replyId,input);
@@ -47,10 +48,15 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
     let readerFailure,stats,code;
     // stats: elapsedMs/steps/calls of the last extraction; code: the diagnostic of a failed one.
     const analysis=(outcome,reason,extraction)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(reason==='no-evidence' && readerFailure && {readerFailure}),...(extraction && {extraction}),...(outcome!=='inspecting' && stats),...(outcome==='failed' && code && {code})});}catch{/* optional */}};
-    const receipt=async(text,outcome='failed',reason,options,extraction)=>{if(!alive())return false;analysis(outcome,reason,extraction);try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
+    const receipt=async(text,outcome='failed',reason,options,extraction)=>{if(!alive())return false;analysis(outcome,reason,extraction);if(autoMemo)return true;try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
     if(!isSafe(input)){await receipt('未保存：这条记忆请求未通过内容筛查。','failed','policy-blocked');return true;}
+    // A new request invalidates the previous automatic worker. Do not let a
+    // stale activation consume the latest request or erase an explicit prompt.
+    const running=busy.get(session);
+    if(running && automatic.has(running)) { running.abort(); busy.delete(session); }
     if(busy.has(session)||busy.size>=4){await receipt('未启动新的记忆任务：已有任务正在处理，请稍后重试。','failed','policy-blocked');return true;}
-    pending.delete(session);busy.set(session,control);
+    if(autoMemo)automatic.add(control);else pending.delete(session);
+    busy.set(session,control);
     let taskSignal;
     const setDeadline=()=>taskSignal=AbortSignal.any([signal,control.signal,AbortSignal.timeout(deadlineMs)]);
     setDeadline();
@@ -78,7 +84,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         list:async()=>(await base.list()).filter(r=>['user','assistant','tool'].includes(r?.kind)),
         read:async id=>{const row=await base.read(id);return verified(row,session,event,id)?row:null;}
       };
-      const canAsk=typeof taskUI==='function' && !!origin;
+      const canAsk=!autoMemo && typeof taskUI==='function' && !!origin;
       const ask=async(form,next)=>{
         if(!alive())return;
         const page=ticket={until:Date.now()+15*60000}; pending.set(session,page);
@@ -121,16 +127,38 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
       }
       async function extract(evidence,preview=false){
         if(!alive())return;
-        const known=store(key,false,db=>listCurated(db))??[];
+        const known=store(key,false,db=>autoMemo?knownMemos(db):listCurated(db))??[];
         taskSignal.throwIfAborted();analysis('inspecting');
         let extraction;
         stats=undefined;code=undefined;
         if(features && (['local','paused'].includes(features.policy.mode(session)) || !features.policy.reserve('maintain'))){
           await receipt('未保存：当前隐私模式或每日记忆预算不允许提取。','failed','policy-blocked');return true;
         }
-        const result=await worker({text:input,evidence,known,options:{parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;},onStats:d=>{stats=d;}}});
+        const result=await worker({text:input,evidence,known,options:{autoMemo,latestAssistantSeq:base.latestAssistantSeq,parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;},onStats:d=>{stats=d;}}});
         taskSignal.throwIfAborted();if(!alive())return;
         if(result && (Object.hasOwn(result,'scope') || Object.hasOwn(result,'scopeSource')))throw Error();
+        if(autoMemo){
+          // The automatic path never enters the interactive selection/preview flow.
+          if(result?.action!=='memo'||!result.operations?.length){analysis('skipped','no-evidence');return;}
+          const operations=[];
+          for(const op of result.operations){
+            const sources=[];
+            for(const {id,quote} of op.sources){
+              const row=await evidence.read(id);
+              if(!verified(row,session,event,id)||!isSafe(quote)||!row.text.includes(quote)||row.kind==='tool')throw Error();
+              sources.push({...row.source,quote});
+            }
+            if(input.replace(/^【来自飞书】\r?\n\r?\n/u,'').trim().length<4 ? op.action==='retire'||!sources.some(s=>s.kind==='assistant'&&s.seq===base.latestAssistantSeq)
+              : !sources.some(s=>s.kind==='user'&&s.seq===event.seq))throw Error();
+            if(op.action!=='save'&&!known.some(r=>r.id===op.id&&r.version===op.expectedVersion))throw Error();
+            operations.push({...op,sources});
+          }
+          taskSignal.throwIfAborted();
+          if(!alive()||seen())return;
+          const changed=store(key,true,db=>commitMemos(db,{operations,requestId,messageId:mid,trigger:first.source}));
+          analysis(changed?'updated':'skipped',changed?'committed':'duplicate');
+          return;
+        }
         if(result?.action==='clarify' && isSafe(result.question) && isEvidenceText('assistant',result.question) && result.question.length<=240){await choose(result.question);return;}
         if(result?.action==='skip' && result.reason==='no-evidence' && canAsk){await choose('还没有取得足够的可核对材料。');return;}
         if(!['save','update'].includes(result?.action)){
@@ -153,7 +181,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
           const committed=store(key,true,db=>{
             const r=applyCurated(db,{...result,sources,requestId,messageId:mid},{sessionScoped:scope==='session'});
             if(scope==='session' && r.status!=='duplicate'){
-              const active=listCurated(db,25,{includeProtected:true});if(active.length>24 || active.reduce((n,row)=>n+Buffer.byteLength(row.text),0)>8192)throw quota;
+              const active=activePins(db);if(active.length>24 || active.reduce((n,row)=>n+Buffer.byteLength(row.text),0)>8192)throw quota;
             }
             return r;
           });
@@ -166,7 +194,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         }else await commit();
       }
       await extract(all);
-    }catch(error){await failed(error);}finally{busy.delete(session);}
+    }catch(error){await failed(error);}finally{if(busy.get(session)===control)busy.delete(session);}
     return true;
     async function failed(error){if(alive()){
       if(error instanceof StorageError)await receipt(`未能保存：${error.message}（${error.code}）。请检查存储状态后重试。`,'failed','storage-failed');

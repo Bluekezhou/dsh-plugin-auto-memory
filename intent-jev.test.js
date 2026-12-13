@@ -7,7 +7,8 @@ import {classifyMemoryIntent,intentTimeoutMs,mayNeedMemoryIntent} from './intent
 const ids=['maintain','forget','lookup','none'], scopes=['session','project','system','unspecified'];
 const axis=(labels,id,top=.95)=>Object.fromEntries(labels.map(k=>[k,k===id?top:.06]));
 const guards=['private','no_store'], quiet={private:.03,no_store:.02};
-const values=(a,s,g=quiet)=>({dependent_assent:.01,memory_offer:.01,...a,...Object.fromEntries(Object.entries(s).map(([k,p])=>['scope_'+k,p])),...Object.fromEntries(Object.entries(g).map(([k,p])=>['guard_'+k,p]))});
+const explicit={explicit_memory:.97,auto_memo:.02};
+const values=(a,s,g=quiet)=>({...explicit,dependent_assent:.01,memory_offer:.01,...a,...Object.fromEntries(Object.entries(s).map(([k,p])=>['scope_'+k,p])),...Object.fromEntries(Object.entries(g).map(([k,p])=>['guard_'+k,p]))});
 const answers=v=>({answers:Object.fromEntries(Object.entries(v).map(([id,noul])=>[id,{type:'noul',noul}]))});
 async function endpoint(t,reply){
   const requests=[];
@@ -21,7 +22,7 @@ async function endpoint(t,reply){
   return {requests,options:{baseUrl:`http://127.0.0.1:${server.address().port}/v1`,apiKey:'fixture-only',model:'test-jev'}};
 }
 
-test('all eligible text, including code, URLs, privacy words, opt-outs and unseen phrasing, gets one twelve-question POST; no history or topic', async t=>{
+test('all eligible text, including code, URLs, privacy words, opt-outs and unseen phrasing, gets one fourteen-question POST; no history or topic', async t=>{
   const samples=[['以后报数都写成大写','maintain'],['以后用 `pnpm install`，文档见 https://example.test/x','maintain'],['请记住我的私密约定','maintain'],['不要记住我的家乡','none'],['刚才那条不算了','forget'],['代号？','lookup'],['继续','none'],['打开项目日志','none'],['如果我说忘掉白桦，你会删吗？','none'],['另起一行\n这是普通消息','none'],['“记住这句话”','none'],['这个需要优化相关代码或任务提示词','none'],['甲'.repeat(2100),'none']];
   const ss=axis(scopes,'unspecified');let aa;
   const {requests,options}=await endpoint(t,(_b,res)=>res.end(JSON.stringify(answers(values(aa,ss)))));
@@ -30,13 +31,47 @@ test('all eligible text, including code, URLs, privacy words, opt-outs and unsee
     assert.equal(mayNeedMemoryIntent(text),true,text);
     const decision=await classifyMemoryIntent(text,{...options,history:'NOT SENT',topic:'私密主题',onAnalysis:m=>{metrics=m;}});
     assert.deepEqual(decision,action==='none'?{action}:{action,scope:'project',scopeSource:'default'});
-    assert.deepEqual(metrics,{...decision,policy:'intent-v2',scores:aa,scopeScores:ss,guardScores:quiet,assentScores:{dependent_assent:.01,memory_offer:.01},reason:'accepted',elapsedMs:metrics.elapsedMs});
+    assert.deepEqual(metrics,{...decision,policy:'intent-v2',scores:aa,scopeScores:ss,guardScores:quiet,memoScores:explicit,assentScores:{dependent_assent:.01,memory_offer:.01},reason:'accepted',elapsedMs:metrics.elapsedMs});
     assert.ok(metrics.elapsedMs>=0);
     const {body,path,method,auth}=requests.at(-1);assert.equal(path,'/v1/systemone');assert.equal(method,'POST');assert.equal(auth,'Bearer fixture-only');
-    assert.equal(body.model,'test-jev');assert.deepEqual(body.state,{user_message:txt});assert.deepEqual(Object.keys(body.questions),[...ids,...scopes.map(k=>'scope_'+k),'dependent_assent','memory_offer',...guards.map(k=>'guard_'+k)]);
+    assert.equal(body.model,'test-jev');assert.deepEqual(body.state,{user_message:txt});assert.deepEqual(Object.keys(body.questions),[...ids,...scopes.map(k=>'scope_'+k),'dependent_assent','memory_offer',...guards.map(k=>'guard_'+k),...Object.keys(explicit)]);
     for(const q of Object.values(body.questions)){assert.equal(q.type,'noul');assert.deepEqual(Object.keys(q.criteria),['true','false']);}
   }
   assert.equal(requests.length,samples.length);
+});
+
+test('implicit working agreements and cancellations can only request session maintenance, never withdrawal or clarification',async t=>{
+  let v; const {requests,options}=await endpoint(t,(_,r)=>r.end(JSON.stringify(answers(v))));
+  const auto={action:'maintain',scope:'session',scopeSource:'default',autoMemo:true};
+  const activeMemos=['只读审查','api_key=demo',null,'','x'.repeat(401)];
+  const classify=(text,extra={})=>{
+    v={...values(axis(ids,'maintain'),axis(scopes,'system')),explicit_memory:.02,auto_memo:.96,...extra};
+    return classifyMemoryIntent(text,{...options,activeMemos});
+  };
+  for(const text of ['本会话你负责文档，只审不改','我们的目标是离线运行','我喜欢简短结论','以后改用 B'])
+    assert.deepEqual(await classify(text),auto);
+  assert.deepEqual(await classify('取消只读限制',{forget:.97,maintain:.2}),auto);
+  assert.deepEqual(requests.at(-1).body.state,{user_message:'取消只读限制',active_memos:['只读审查']});
+  assert.deepEqual(await classify('进展如何？',{auto_memo:.79}),{action:'none'});
+  assert.deepEqual(await classify('继续跑测试',{none:.95}),{action:'none'});
+  assert.deepEqual(await classify('查一下',{lookup:.97,maintain:.1}),{action:'lookup',scope:'system',scopeSource:'explicit'});
+  assert.deepEqual(await classify('请勿记录',{guard_no_store:.85,forget:.91}),{action:'no-store'});
+  assert.deepEqual(await classify('私密信息',{guard_private:.6}),{action:'none'});
+  assert.deepEqual(await classify('撤回之前的记忆',{explicit_memory:.96,maintain:.1,forget:.98}),{action:'forget',scope:'system',scopeSource:'explicit'});
+  assert.deepEqual(await classify('记住这条',{explicit_memory:.96}),{action:'maintain',scope:'system',scopeSource:'explicit'});
+});
+
+test('short assent requires an adopted ongoing proposal, not mere authorization or an active memo',async t=>{
+  let v;const {options}=await endpoint(t,(_,r)=>r.end(JSON.stringify(answers(v))));
+  const previous='本会话我只审查，不改代码，对吗？';
+  const classify=(prior,extra={})=>{
+    v={...values(axis(ids,'maintain',.62),axis(scopes,'project')),dependent_assent:.96,explicit_memory:.03,auto_memo:.97,...extra};
+    return classifyMemoryIntent('可以',{...options,previous:prior,activeMemos:['只审查']});
+  };
+  assert.deepEqual(await classify(previous),{action:'maintain',scope:'session',scopeSource:'default',autoMemo:true});
+  for(const [prior,extra] of [[undefined],['token=abcdef123'],['可以运行一次测试吗？',{auto_memo:.04}],[previous,{guard_private:.8}],[previous,{memory_offer:.84}],[previous,{dependent_assent:.7}]])
+    assert.deepEqual(await classify(prior,extra),{action:'none'});
+  assert.deepEqual(await classify('要存为项目记忆吗？',{memory_offer:.96}),{action:'maintain',scope:'project',scopeSource:'explicit'});
 });
 
 test('explicit address does not supply an operation, scope, or consent to override safeguards',async t=>{

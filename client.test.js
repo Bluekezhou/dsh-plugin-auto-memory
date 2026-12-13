@@ -395,6 +395,30 @@ test('settings page carries the Dream block: its form saves flat switches, and h
   pageCleanup();
 });
 
+test('session memo copy distinguishes conditional maintenance, inactive modes and record origins', async () => {
+  const center = await readFile(new URL('./ui/center.js', import.meta.url), 'utf8');
+  const {centerHintKey, memoryKindLabel} = vm.runInNewContext(`${center}\n({centerHintKey, memoryKindLabel})`);
+  let module, copy;
+  vm.runInNewContext(src, {window:{__ModuleLoader__:{load:m=>module=m}}});
+  module.factory(()=>({})).apply({effect:fn=>fn(), inputTriggers:{registerSource(){}}, slots:{inject(){}},
+    locale:{register:(_,dict)=>{copy=dict;},bind:()=>k=>k}});
+  for (const lang of ['zh','en']) {
+    const t = key => copy[lang][key];
+    assert.equal(t('memoScope'), lang==='zh' ? '会话备忘' : 'Session memos');
+    assert.ok(t('memoDiscover').includes(t('memoScope')));
+    assert.match(t(centerHintKey('library','session','standard')), /JEV.*自动备忘/u);
+    for (const mode of ['explicit','local','paused']) {
+      assert.match(t(centerHintKey('library','session',mode)), /不自动维护|disables automatic/u);
+    }
+    assert.match(t('memoReview'), /纠错与历史|corrections & history/u);
+    assert.ok(t('memoEmpty'));
+    const labels = ['original','curated','model-summary','explicit'].map(kind=>memoryKindLabel(kind,lang,t));
+    assert.ok(labels.every(Boolean)); assert.equal(new Set(labels).size,4);
+  }
+  assert.equal(centerHintKey('library','project','standard'),'centerHint');
+  assert.equal(centerHintKey('feedback','session','standard'),'centerHint');
+});
+
 test('memory center uses a native sidebar page and header utility, not a composer dock',()=>{
   let module,tab;const slots=[];
   vm.runInNewContext(src,{window:{__ModuleLoader__:{load:m=>module=m}}});

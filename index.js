@@ -7,6 +7,7 @@ import { isSafe } from './engine.js';
 import { recallJev } from './jev.js';
 
 import { installSettings, getModelOptions, readDreamSettings, modifyDreamSettings } from './settings.js';
+import { knownMemos } from './session-memo.js';
 import { createSidecar } from './sidecar.js';
 import { installGate } from './native-worker.js';
 import { createSessionReader } from './session-reader.js';
@@ -75,7 +76,7 @@ export async function apply(ctx) {
     features, deliver, tasks, taskUI:tasks.publish, sessionReader:createSessionReader, analysisSink:line=>console.info(line),
     enabled:async()=> (await getModelOptions(ctx,'TAG')).mode==='follow',
   }, storage);
-  if(reader){registerQueryMemory(ctx,reader.lookup,reader.listProject);await installRestore(ctx,reader.readPinned);}
+  if(reader){registerQueryMemory(ctx,reader.lookup,reader.listProject);await installRestore(ctx,reader.readPinned,reader.snapshot);}
   const dreamOptions={features,store:storage.store,listKeys:storage.listKeys,readConfig:()=>readDreamSettings(ctx),modifyConfig:change=>modifyDreamSettings(ctx,change)};
   const scheduler=installDreamScheduler(ctx,dreamOptions);
   installDreamWeb(ctx,{...dreamOptions,scheduler,dream});
@@ -100,6 +101,13 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
     const current=mode(session);
     if(['local','paused'].includes(current)||(current==='explicit'&&!args.addressed))return {action:'none'};
     if(features && !features.policy.reserve('intent'))return {action:'unavailable'};
+    if (current==='standard' && !args.addressed) {
+      const key=scopeKeys(session)?.session;
+      try {
+        const memos=key && store(key,false,db=>knownMemos(db).map(r=>r.text));
+        if(memos?.length) args={...args,activeMemos:memos};
+      } catch(error) { warn(error,'memo-context'); } // optional; explicit requests still need a failure receipt
+    }
     const observe=data=>{if(event && data.stage==='route' && data.mid===event.data?.id)routes.set(event,data);return analysis(data);};
     return createIntentRouter({optionsFor,signal:stop.signal,analysis:observe,classifier:sidecarOptions?.classifyIntent})(args);
   };
@@ -166,16 +174,18 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
           return;
         }
         const scope=result.scope, scopeSource=result.scopeSource;
-        if(!['session','project','system'].includes(scope) || !['default','explicit','confirmed'].includes(scopeSource) || (scopeSource==='default'&&scope!=='project'))return;
+        const autoMemo=result.autoMemo===true && result.action==='maintain' && scope==='session' && scopeSource==='default' && originalMode==='standard';
+        if(result.autoMemo && !autoMemo)return;
+        if(!['session','project','system'].includes(scope) || !['default','explicit','confirmed'].includes(scopeSource) || (scopeSource==='default'&&scope!=='project'&&!autoMemo))return;
         const original=origin?.event??event, input=origin?.text??text, replyId=origin?.replyId??mid;
         if(result.action==='maintain'){
           try{
-            const consumed=await sidecar(session,original,input,key,{action:'maintain',classified:true,scope,scopeSource,isCurrent:current,replyId,minSeq:privacyFloor.get(session)??0,evidence:snapshots.get(original)});
-            if(!consumed && current()){
+            const consumed=await sidecar(session,original,input,key,{action:'maintain',classified:true,scope,scopeSource,autoMemo,isCurrent:current,replyId,minSeq:privacyFloor.get(session)??0,evidence:snapshots.get(original)});
+            if(!autoMemo && !consumed && current()){
               analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'policy-blocked'});
               await deliver(session,replyId,'未保存：本条消息未通过记忆提取的本地检查。');
             }
-          }catch{analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'handoff-error'});if(current())await deliver(session,replyId,'本次记忆维护失败，未能确认保存结果。');}
+          }catch{analysis({mid:original.data.id,stage:'maintain',path:'semantic',outcome:'failed',reason:'handoff-error'});if(!autoMemo && current())await deliver(session,replyId,'本次记忆维护失败，未能确认保存结果。');}
         }else if(result.action==='lookup'){
           // A question is answered by the main agent from auto-recall, never by a card.
           // The literal search only records diagnostics; nothing is delivered to the UI.

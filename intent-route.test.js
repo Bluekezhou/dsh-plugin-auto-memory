@@ -23,6 +23,20 @@ test('the preceding assistant reply is forwarded to the classifier only as conte
   assert.deepEqual(seen,['方案 B 用 pnpm',undefined]);
 });
 
+test('automatic maintenance forwards context but never inherits a topic or opens a confirmation',async()=>{
+  const seen=[],logs=[],activeMemos=['代号白桦'];
+  const auto={action:'maintain',scope:'session',scopeSource:'default',autoMemo:true};
+  let result=auto;
+  const route=createIntentRouter({optionsFor:async()=>({}),analysis:r=>logs.push(r),classifier:async(_,o)=>{seen.push(o);return result;}});
+  const input={text:'取消之前的代号',topic:'其他主题',activeMemos};
+  assert.deepEqual(await route(input),auto);assert.deepEqual(seen[0].activeMemos,activeMemos);
+  assert.equal(logs[0].autoMemo,true);assert.doesNotMatch(JSON.stringify(logs),/白桦|代号/);
+  for(const fields of [{action:'forget'},{action:'ambiguous'},{action:'scope-clarify'},{scope:'project'}]){
+    result={...auto,...fields};assert.deepEqual(await route(input),{action:'none'});
+  }
+  result=auto;assert.deepEqual(await route({...input,addressed:true}),{action:'none'});assert.equal(seen.at(-1).activeMemos,undefined);
+});
+
 test('a probable durable statement becomes a save prompt in any resolved tier',async()=>{
   let metrics;const route=createIntentRouter({optionsFor:async()=>({}),classifier:async(_,o)=>{o.onAnalysis(metrics);return {action:'ambiguous'};}});
   const scores={maintain:.66,forget:.03,lookup:.12,none:.35};

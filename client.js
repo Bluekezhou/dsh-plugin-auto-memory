@@ -7,6 +7,10 @@ window.__ModuleLoader__.load({
     const copy = {
       zh: {
         centerLanguage: 'zh', centerLoading:'正在读取记忆…', centerError:'记忆中心暂不可用，请刷新页面。', centerNetwork:'连接中断，请检查网络后重试。', centerHint:'隐私、预算、备份和评测在「设置 → 工作区记忆」。', centerTitle: '记忆中心', centerSession: '请先打开一个未归档的普通会话，再查看记忆。', centerLogin:'登录已过期，请重新登录。', centerDenied:'没有访问权限，请使用所有者账户并从原站点打开。', centerStorage:'记忆库暂不可用，请检查存储状态后重试。', centerLarge:'请求内容过大，请减少选择。', centerChanged:'工作区关联已变更，请重新读取。', centerSessionPolicy:'全局默认与本会话例外',
+        memoDiscover:'在「范围」中选择「会话备忘」，查看或纠正本次对话的备忘。',
+        memoScope:'会话备忘', memoHint:'备忘仅用于当前会话。标准模式下，开启意图识别且 JEV、维护模型和预算可用时，系统可自动维护备忘。可按「自动备忘」或「约束」等标签搜索。',
+        memoInactive:'当前模式不自动维护会话备忘。你仍可查看已有备忘、纠错或查阅历史。',
+        memoReview:'查看来源、纠错与历史', memoEmpty:'本会话暂无备忘。', memoExplicit:'显式记录', memoSummary:'模型摘要',
         mentionDescription: '保存、更正或撤回记忆',
         title: '工作区记忆', intro: '要保存记忆，包括明确要求“记住”，必须启用意图识别并配置可用的 JEV 密钥。JEV 判断动作及范围；写入时由当前会话模型提取内容。',
         TAG: 'JEV 消息意图识别', JEV: 'JEV 判定与召回服务', tagHint: '关闭后不再向 JEV 提交消息判定动作，也不新增、更新或撤回记忆。已有记忆仍可查询和召回。旧版已关闭的“被动标签提取”保持关闭。',
@@ -41,6 +45,10 @@ window.__ModuleLoader__.load({
       },
       en: {
         centerLanguage: 'en', centerLoading:'Loading memory…', centerError:'Memory center unavailable. Refresh the page.', centerNetwork:'Connection interrupted. Check your network and retry.', centerHint:'For privacy, limits, backups and evaluation, see Settings → Workspace memory.', centerTitle: 'Memory center', centerSession:'Open an unarchived main conversation to view memory.', centerLogin:'Please sign in again.', centerDenied:'Use the owner account on the original site.', centerStorage:'Memory storage unavailable. Check storage and retry.', centerLarge:'Request too large. Select fewer items.', centerChanged:'Workspace membership changed. Reload to continue.', centerSessionPolicy:'Profile and session override',
+        memoDiscover:'Choose “Session memos” under Scope to review or correct notes for this conversation.',
+        memoScope:'Session memos', memoHint:'Memos apply only to this session. In Standard mode, automatic updates require intent recognition, available JEV and maintenance models, and sufficient budget. Search by tags such as “自动备忘” (automatic memo) or “约束” (constraint).',
+        memoInactive:'This mode disables automatic memo updates. You can still review and correct existing session memos and view their history.',
+        memoReview:'Sources, corrections & history', memoEmpty:'No memos in this session yet.', memoExplicit:'Explicit entry', memoSummary:'Model summary',
         mentionDescription: 'Save, correct or withdraw a memory',
         title: 'Workspace memory', intro: 'Saving memory, even an explicit “remember” request, requires intent recognition and a working JEV API key. JEV determines the action and scope; the conversation model extracts the content.',
         TAG: 'JEV message intent recognition', JEV: 'JEV classification and recall service', tagHint: 'When off, messages are not submitted for action classification, and memories cannot be added, updated or withdrawn. Existing memories remain available for lookup and recall. If passive tagging was off before the upgrade, this switch stays off.',
@@ -452,7 +460,7 @@ window.__ModuleLoader__.load({
     const centerCss = `
       .am-center{box-sizing:border-box;min-width:0;color:var(--dsw-alias-label-primary);font:var(--dsw-font-s-14);line-height:1.55;overflow-wrap:anywhere}
       .am-pane{height:100%;overflow:auto;overscroll-behavior:contain;padding:0 16px 24px;scrollbar-gutter:stable}
-      .am-center .am-bar{display:flex;align-items:center;gap:8px;justify-content:space-between;margin:14px 0}
+      .am-center .am-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between;margin:14px 0}
       .am-center .am-bar label{display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-secondary)}
       .am-center .am-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:10px 0;border-bottom:1px solid var(--dsw-alias-border-l2);margin-bottom:14px}
       .am-center :is(button,input,select,textarea){box-sizing:border-box;min-width:0;max-width:100%;color:inherit;font:inherit}
@@ -498,6 +506,16 @@ window.__ModuleLoader__.load({
       const sessionId=React.useSyncExternalStore(fn=>current.subscribe(fn),()=>current.getSnapshot().key);
       return h('div',null,h('h3',null,t('centerTitle')),sessionId?h(MemoryCenter,{sessionId,key:sessionId,t,settings:true}):h('p',{className:'hint'},t('centerSession')));
     }
+    function memoryKindLabel(kind, lang, translate) {
+      if(kind==='model-summary')return translate('memoSummary');
+      if(kind==='explicit')return translate('memoExplicit');
+      if(kind==='original')return lang==='zh'?'用户原话':'Original';
+      return lang==='zh'?'整理记忆':'Curated';
+    }
+    function centerHintKey(page,scope,mode) {
+      if(page!=='library'||scope!=='session')return 'centerHint';
+      return mode==='standard'?'memoHint':'memoInactive';
+    }
     function MemoryCenter({sessionId,t,settings=false}) {
       const [page,setPage]=React.useState(settings?'policy':'library');
       const [scope,setScope]=React.useState('project');
@@ -509,7 +527,7 @@ window.__ModuleLoader__.load({
         {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel,workspaces:WorkspacesPanel};
       const names=settings?(zh?['隐私与预算','备份与迁移','评测与试跑']:['Privacy & limits','Backups','Evaluation']):
         (zh?['记忆库','召回','学习建议','工作区']:['Library','Recall','Suggestions','Workspace']);
-      const scopes=zh?{session:'会话',project:'项目',workspace:'工作区',system:'系统'}:{session:'Session',project:'Project',workspace:'Workspace',system:'System'};
+      const scopes=zh?{session:t('memoScope'),project:'项目',workspace:'工作区',system:'系统'}:{session:t('memoScope'),project:'Project',workspace:'Workspace',system:'System'};
       const modes=zh?{standard:'标准',explicit:'显式维护',local:'仅本地',paused:'暂停'}:{standard:'Standard',explicit:'Explicit',local:'Local only',paused:'Paused'};
       const dirty=React.useRef(false);
       const [target,setTarget]=React.useState(null);
@@ -542,13 +560,14 @@ window.__ModuleLoader__.load({
         failure?h('p',{role:'alert'},failure,h('button',{type:'button',onClick:refresh},t('retry'))):!info?h('p',{role:'status'},t('centerLoading')):h(React.Fragment,null,
           h('nav',{className:'am-tabs','aria-label':t('centerTitle')},Object.keys(panels).map((name,i)=>h('button',{key:name,type:'button','aria-pressed':name===page,onClick:()=>{if(page!==name)navigate(()=>{if(['policy','reflection','workspaces'].includes(name))setScope('project');setPage(name);});}},names[i]))),
           h('div',{className:'am-bar'},fixed?h('small',null,page==='policy'?t('centerSessionPolicy'):scopes.project):h('label',null,zh?'范围':'Scope',h('select',{value:scope,onChange:e=>navigate(()=>setScope(e.target.value))},info.scopes.map(k=>h('option',{value:k,key:k},scopes[k])))),h('small',null,modes[info.mode])),
-          !settings&&h('p',{className:'am-muted'},t('centerHint')),
-          h('div',{className:'am-body'},h(panels[page],{key:`${page}:${scope}:${revision}`,call,scope,sessionId,lang,refresh,dirty,target,inspect:row=>navigate(()=>{setTarget(row);setPage('library');})}))));
+          !settings&&h('p',{className:'am-muted'},page==='library'&&scope==='project'&&info.scopes.includes('session')&&t('memoDiscover')+' ',t(centerHintKey(page,scope,info.mode))),
+          h('div',{className:'am-body'},h(panels[page],{key:`${page}:${scope}:${revision}`,call,scope,sessionId,lang,translate:t,refresh,dirty,target,inspect:row=>navigate(()=>{setTarget(row);setPage('library');})}))));
     }
 
     // ui/library.js
-    function LibraryPanel({ call, lang, dirty, target }) {
+    function LibraryPanel({ call, lang, dirty, target, scope, translate }) {
       const t = (zh, en) => lang === 'zh' ? zh : en;
+      const memo = scope === 'session';
       const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('all');
       const [result, setResult] = React.useState(null), [detail, setDetail] = React.useState(null);
       const [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [notice, setNotice] = React.useState('');
@@ -565,7 +584,7 @@ window.__ModuleLoader__.load({
         original:t('用户原话','Original'), summary:t('模型摘要','Summary'), owner:t('用户编辑','Owner edit'), import:t('导入','Import'),
         workspace:t('工作区派生','Workspace derivative'), dream:'Dream', user:t('用户','User'), assistant:t('助手','Assistant'), tool:t('工具','Tool'), file:t('文件','File'),
       };
-      const badges = item => h('small', null, [item.kind === 'original' ? names.original : t('整理记忆','Curated'), 'v'+item.version,
+      const badges = item => h('small', null, [memoryKindLabel(item.kind, lang, translate), 'v'+item.version,
         t('重要性 ','Importance ')+item.importance, item.locked && names.locked, item.archived && names.archived,
         item.expired && names.expired, item.validUntil && t('到期 ','Expires ')+date(item.validUntil), ...item.tags.map(s => '#'+s)].filter(Boolean).join(' · '));
       async function run(fn) {
@@ -576,7 +595,7 @@ window.__ModuleLoader__.load({
       }
       async function list(page = 0, filter = status) {
         const data = await call('list', { query, status:filter, page });
-        setResult(data); setDetail(null); setDraft(null); setConfirm(null);
+        setResult({ ...data, unfiltered: !query.trim() && filter === 'all' }); setDetail(null); setDraft(null); setConfirm(null);
       }
       async function open(id, page = 0) {
         const d = await call('detail', { id, page });
@@ -605,14 +624,16 @@ window.__ModuleLoader__.load({
       }
       function browse() {
         return h('div', { style:stack }, h('form', { style:row, onSubmit:e => { e.preventDefault(); run(() => list()); } },
-          h('input', { type:'search', maxLength:256, placeholder:t('搜索正文、标签或 ID','Search text, tag or ID'), 'aria-label':t('搜索记忆','Search memories'),
+          h('input', { type:'search', name:'query', autoComplete:'off', maxLength:256, placeholder:t('搜索正文、标签或 ID…','Search text, tag or ID…'), 'aria-label':t('搜索记忆','Search memories'),
             value:query, onChange:e => setQuery(e.target.value), style:{ flex:'1 1 160px', minWidth:0 } }),
           h('select', { value:status, disabled:busy, 'aria-label':t('状态','Status'), onChange:e => { const s = e.target.value; setStatus(s); run(() => list(0,s)); } },
             ...['all','active','locked','archived','expired'].map(s => h('option', { key:s, value:s }, names[s]))),
-          h('button', { type:'submit', disabled:busy }, t('搜索','Search'))),
-          result && h('small', null, result.total ? t(`共 ${result.total} 条，按重要性和新近程度排列`,`${result.total} memories, by importance then recency`) : t('没有匹配的记忆。','No matching memories.')),
+          h('button', { type:'submit', disabled:busy }, memo && !query.trim() ? t('刷新','Refresh') : t('搜索','Search'))),
+          result && h('small', {role:'status'}, result.total
+            ? t(`共 ${result.total} 条，按重要性和新近程度排列`,`${result.total} memories, by importance then recency`)
+            : memo && result.unfiltered ? translate('memoEmpty') : t('没有匹配的记忆。','No matching memories.')),
           ...(result?.rows || []).map(item => h('div', { key:item.id, style:box }, h('div', null, item.text), badges(item),
-            h('div', { style:row }, button(t('查看来源与管理','Sources & controls'), () => run(() => open(item.id)))))),
+            h('div', { style:row }, button(memo ? translate('memoReview') : t('查看来源与管理','Sources & controls'), () => run(() => open(item.id)))))),
           result && pager(result,result.total,list));
       }
       function manage() {
@@ -630,7 +651,7 @@ window.__ModuleLoader__.load({
             h('div', { style:row }, button(t('确认','Confirm'),()=>confirm === 'withdraw' ? change('withdraw',{confirm:true}) : change('revert',{toVersion:confirm})),button(t('取消','Cancel'),()=>setConfirm(null)))) :
           h('div', { style:stack }, h('div', { style:row },
             button(n.locked ? t('解锁','Unlock') : t('锁定','Lock'),()=>change('lock',{locked:!n.locked})),
-            button(t('编辑','Edit'),()=>setDraft({text:n.text,tags:n.tags.join(', ')}),!editable),
+            button(memo ? t('编辑纠错','Correct memo') : t('编辑','Edit'),()=>setDraft({text:n.text,tags:n.tags.join(', ')}),!editable),
             button(n.archived ? t('恢复','Restore') : t('归档','Archive'),()=>change(n.archived?'restore':'archive'),n.locked),
             button(t('撤回','Withdraw'),()=>setConfirm('withdraw'),n.locked),
             h('label', null, t('重要性 ','Importance '),h('select',{disabled:busy||n.locked,value:n.importance,onChange:e=>change('importance',{importance:Number(e.target.value)})},
@@ -644,7 +665,7 @@ window.__ModuleLoader__.load({
             v.hidden ? t('该版本未通过安全检查。','Version hidden by safety check.') : h('div',{style:stack},v.text,h('small',null,v.tags.join(' · ')),
               ...v.sources.map((s,i)=>h('div',{key:i},h('small',null,`${names[s.kind]} · ${s.origin} #${s.seq}`),h('div',null,'“'+s.quote+'”'))),
               editable && v.version<n.version && !draft && !confirm && h('div',{style:row},button(t('还原此版本','Restore version'),()=>setConfirm(v.version)))))),
-          !draft && !confirm && pager(detail,n.version,p=>open(n.id,p)));
+          !draft && !confirm && !until && pager(detail,n.version,p=>open(n.id,p)));
       }
       return h('section', { style:stack, 'aria-busy':busy }, error && h('div',{role:'alert'},error),
         h('div',{role:'status'},busy ? t('处理中…','Working…') : notice), n ? manage() : browse());
@@ -862,14 +883,14 @@ window.__ModuleLoader__.load({
     }
 
     // ui/feedback.js
-    function FeedbackPanel({call, scope, lang, inspect}) {
+    function FeedbackPanel({call, scope, lang, translate, inspect}) {
       const t = (zh, en) => lang === 'zh' ? zh : en;
       const [data, setData] = React.useState(null);
       const [error, setError] = React.useState('');
       const [busy, setBusy] = React.useState(false);
       const pending = React.useRef(false);
       const labels = {correct:t('正确','Correct'), irrelevant:t('不相关','Irrelevant'), outdated:t('已过时','Outdated'), correction:t('需纠正','Needs correction')};
-      const scopeName = {project:t('项目','Project'), session:t('会话','Session'), system:t('跨项目','System'), workspace:t('工作区','Workspace')}[scope];
+      const scopeName = {project:t('项目','Project'), session:translate('memoScope'), system:t('跨项目','System'), workspace:t('工作区','Workspace')}[scope];
       async function run(action, input = {}) {
         if (pending.current) return;
         pending.current = true;
@@ -885,7 +906,7 @@ window.__ModuleLoader__.load({
       function card(row) {
         const reason = row.hit ? t('已注入','Injected') : row.p < 0.6 ? t('低于相关性门槛','Below relevance threshold') : t('达标，未入选','Eligible, not selected');
         const score = row.p == null ? t('未评分','Unscored') : `JEV ${row.p}`;
-        const source = row.kind === 'curated' ? t('整理记忆','Curated') : t('用户原话','Original');
+        const source = memoryKindLabel(row.kind, lang, translate);
         return h('article', {key:row.ref, style:{paddingBlock:10, overflowWrap:'anywhere'}},
           h('strong', null, [scopeName, source, reason, score].join(' · ')),
           h('div', {style:{whiteSpace:'pre-wrap', marginBlock:4}}, row.text),

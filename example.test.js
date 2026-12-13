@@ -11,7 +11,7 @@ import { recallJev } from './jev.js';
 import { scopeKeys } from './scopes.js';
 import { saveCurrent } from './fixtures/unified-model.js';
 
-const dimensions=['maintain','forget','lookup','none','scope_session','scope_project','scope_system','scope_unspecified','dependent_assent','memory_offer','guard_private','guard_no_store'];
+const dimensions=['auto_memo','explicit_memory','maintain','forget','lookup','none','scope_session','scope_project','scope_system','scope_unspecified','dependent_assent','memory_offer','guard_private','guard_no_store'];
 async function fixture(t,{apiKey='fixture'}={}) {
   const root=mkdtempSync(join(tmpdir(),'dsh-memory-wire-')), store=join(root,'auto-memory');
   for(const name of ['first','second'])mkdirSync(join(root,name));
@@ -55,7 +55,7 @@ test('one HTTP decision for action and destination; SQLite and fresh-session rec
   const h=await fixture(t);
   const global='无论是什么项目，开发都需要注意函数名需要规范一点',sessionOnly='所有项目都采用圆点标记，但这条只保存在本次会话。',local='我们的验收代号定为青杉。';
   for(const [text,dest] of [[global,'system'],[sessionOnly,'session'],[local,'unspecified']]){
-    checkTurn(await h.say(h.a,text,{maintain:.98,['scope_'+dest]:.97}),text);
+    checkTurn(await h.say(h.a,text,{maintain:.98,explicit_memory:.97,['scope_'+dest]:.97}),text);
   }
   assert.deepEqual(h.workers,[global,sessionOnly,local]);assert.deepEqual(h.rows(h.a,'system'),[global]);assert.deepEqual(h.rows(h.a,'session'),[sessionOnly]);assert.deepEqual(h.rows(h.a,'project'),[local]);
   for(const [s,visible] of [[h.a,[global,sessionOnly,local]],[h.b,[global,local]],[h.c,[global]]]){
@@ -75,7 +75,7 @@ test('missing JEV configuration never sends a request or creates a database',asy
 });
 test('ambiguous destination waits for same-session clarification without writing the default DB',async t=>{
   const h=await fixture(t),text='记住发布时需要双人确认，范围还没有定。';
-  checkTurn(await h.say(h.a,text,{maintain:.99,scope_project:.85,scope_system:.84}),text);
+  checkTurn(await h.say(h.a,text,{maintain:.99,explicit_memory:.97,scope_project:.85,scope_system:.84}),text);
   assert.deepEqual(h.files(),[]);assert.deepEqual(h.workers,[]);assert.match(h.notices.at(-1).text,/会话/);assert.match(h.notices.at(-1).text,/项目/);
   const reply='本次会话';await h.say(h.b,reply,{none:.98,scope_session:.97});assert.deepEqual(h.files(),[]);assert.deepEqual(h.workers,[]);
   assert.deepEqual(await h.say(h.a,reply),[],'an answer to the live scope prompt is not a new classification');
@@ -85,7 +85,7 @@ test('ambiguous destination waits for same-session clarification without writing
 test('an implicit decision replying to the assistant reaches JEV with that reply as context',async t=>{
   const h=await fixture(t),proposal='方案 A 用 npm；方案 B 用 pnpm。',text='就按 B 来，后面都这样';
   await h.say(h.a,'依赖用哪个工具装？',{none:.97});await h.reply(h.a,proposal);
-  const [req]=await h.say(h.a,text,{maintain:.95,scope_unspecified:.95});
+  const [req]=await h.say(h.a,text,{maintain:.95,explicit_memory:.97,scope_unspecified:.95});
   assert.deepEqual(req.state,{user_message:text,previous_assistant_message:proposal});
   assert.deepEqual(h.workers,[text]);
 });

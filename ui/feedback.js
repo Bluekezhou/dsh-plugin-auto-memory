@@ -1,11 +1,11 @@
-function FeedbackPanel({call, scope, lang, inspect}) {
+function FeedbackPanel({call, scope, lang, translate, inspect}) {
   const t = (zh, en) => lang === 'zh' ? zh : en;
   const [data, setData] = React.useState(null);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const pending = React.useRef(false);
   const labels = {correct:t('正确','Correct'), irrelevant:t('不相关','Irrelevant'), outdated:t('已过时','Outdated'), correction:t('需纠正','Needs correction')};
-  const scopeName = {project:t('项目','Project'), session:t('会话','Session'), system:t('跨项目','System'), workspace:t('工作区','Workspace')}[scope];
+  const scopeName = {project:t('项目','Project'), session:translate('memoScope'), system:t('跨项目','System'), workspace:t('工作区','Workspace')}[scope];
   async function run(action, input = {}) {
     if (pending.current) return;
     pending.current = true;
@@ -21,7 +21,7 @@ function FeedbackPanel({call, scope, lang, inspect}) {
   function card(row) {
     const reason = row.hit ? t('已注入','Injected') : row.p < 0.6 ? t('低于相关性门槛','Below relevance threshold') : t('达标，未入选','Eligible, not selected');
     const score = row.p == null ? t('未评分','Unscored') : `JEV ${row.p}`;
-    const source = row.kind === 'curated' ? t('整理记忆','Curated') : t('用户原话','Original');
+    const source = memoryKindLabel(row.kind, lang, translate);
     return h('article', {key:row.ref, style:{paddingBlock:10, overflowWrap:'anywhere'}},
       h('strong', null, [scopeName, source, reason, score].join(' · ')),
       h('div', {style:{whiteSpace:'pre-wrap', marginBlock:4}}, row.text),

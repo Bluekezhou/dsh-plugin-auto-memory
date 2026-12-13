@@ -1,3 +1,4 @@
+import {memoSchema,memoInstructions,validateMemos} from './session-memo.js';
 import {randomUUID} from 'node:crypto';
 import {isSafe} from './engine.js';
 import {isEvidenceText} from './evidence.js';
@@ -28,16 +29,17 @@ async function selection(evidence,triggerSeq,alias){
 // installGate() attaches it on the child's own tools when the child is created. The
 // code lives here, host side, so the host's HMR can replace it with the plugin.
 export const gates=new Map();
-export function createGate({childId,opened,shown,alias,stats,deadline,isCurrent}){
+export function createGate({childId,opened,shown,alias,stats,deadline,isCurrent,memo}){
   let rejections=0;
   const gate=exec=>{
     if(exec.name!=='structured_output'||exec.agent?.session?.id!==childId||!isCurrent())return undefined;
     // Once the attempt budget is spent or the deadline is close, let the call through:
     // the settled verdict reports the failure instead of a loop that cannot finish.
     if(rejections>=MAX_REJECTIONS||deadline-Date.now()<FINALIZE_MS)return undefined;
-    const verdict=validate(exec.arguments,{opened,shown,alias});
+    const verdict=memo?validateMemos(exec.arguments,{opened,shown,...memo}):validate(exec.arguments,{opened,shown,alias});
     if(verdict.ok)return undefined;
     stats.rejections=++rejections;
+    if(memo)return `Invalid memo batch (${verdict.check}). Follow the operations schema; cite opened trigger and relevant conversation with exact quotes. If uncertain submit {"operations":[]}.`;
     return `Rejected (${verdict.check}): ${hint(verdict.check,verdict.detail)}. Call structured_output again with the corrected arguments; rows you already opened remain citable.`;
   };
   gate.attach=tools=>{if(typeof tools?.guard!=='function')return;gate.detach=tools.guard(gate);};
@@ -76,10 +78,11 @@ export function createNativeWorker(ctx,registry){
       unbind=registry.bind(childId,{parent,signal,triggerSeq,isCurrent:live,evidence,opened,deadline,stats});
       // Staged before startActivation: the child is created inside it, and the
       // gate must be on the child's tools before its first step.
-      gate=createGate({childId,opened,shown,alias,stats,deadline,isCurrent:live});gates.set(childId,gate);
+      const memo=options.autoMemo?{triggerSeq,latestAssistantSeq:options.latestAssistantSeq}:null;
+      gate=createGate({childId,opened,shown,alias,stats,deadline,isCurrent:live,memo});gates.set(childId,gate);
       signal.addEventListener('abort',abort,{once:true});
-      const task={request:text,triggerSeq,known:shown,...(linked?{sessionPath:evidence.path}:{selectedSeq:anchor}),limits:limitsText};
-      activation=await subagents.startActivation({parent,childId,provider:'spawn',delivery:'caller',agentPreset:MEMORY_PRESET_ID,label:'整理会话记忆',signal,agentOptions:{provider,model},maxDepth:(parent.session?.header?.delegationDepth??0)+1,outputSchema:structuredClone(schema),prompt:[{type:'text',text:JSON.stringify(task)}]});
+      const task={request:text,triggerSeq,known:shown,...(linked?{sessionPath:evidence.path}:{selectedSeq:anchor}),limits:memo?memoInstructions:limitsText};
+      activation=await subagents.startActivation({parent,childId,provider:'spawn',delivery:'caller',agentPreset:MEMORY_PRESET_ID,label:'整理会话记忆',signal,agentOptions:{provider,model},maxDepth:(parent.session?.header?.delegationDepth??0)+1,outputSchema:structuredClone(memo?memoSchema:schema),prompt:[{type:'text',text:JSON.stringify(task)}]});
       // Cancellation can arrive during publication, before we have its handle.
       if(!live()||activation.childId!==childId){activation.result.catch(()=>{});return skip('unavailable');}
       const result=await activation.result;
@@ -87,7 +90,7 @@ export function createNativeWorker(ctx,registry){
       if(result.stopReason!=='completed')return skip(({aborted:'unavailable','max-tokens':'truncated',error:'transport'})[result.stopReason]??'worker-error');
       // The settled verdict: the guard lets a call through once the attempt budget
       // or the deadline is spent, so the same gate decides here and reports why.
-      const verdict=validate(result.structured,{opened,known,shown,alias});
+      const verdict=memo?validateMemos(result.structured,{opened,shown,...memo}):validate(result.structured,{opened,known,shown,alias});
       if(verdict.ok)return verdict.value;
       const value=result.structured?.action;
       try{Promise.resolve(options.onInvalid?.({round:stats.rejections,action:['save','update','clarify','skip'].includes(value)?value:'unknown',check:verdict.check})).catch(()=>{});}catch{/* observational */}

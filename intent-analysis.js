@@ -13,6 +13,8 @@ export const GUARD_KEYS = Object.freeze(['private', 'no_store']);
 // Explicit @memory operation axes and the assent axes; both are vetoes or deciders worth auditing.
 export const OPERATION_KEYS = Object.freeze(['save', 'withdraw', 'read_only']);
 export const ASSENT_KEYS = Object.freeze(['dependent_assent', 'memory_offer']);
+const MEMO_KEYS = ['explicit_memory', 'auto_memo'];
+const autoRoute = r => r.stage === 'route' && r.outcome === 'classified' && !r.addressed && r.action === 'maintain' && r.scope === 'session' && r.scopeSource === 'default';
 const OUTCOMES = {
   route: ['fast-path', 'filtered', 'classified', 'busy', 'interrupted'],
   classify: ['classified', 'failed', 'filtered'],
@@ -70,10 +72,12 @@ export function validRecord(r) {
     if (k === 'extraction') return v2 && extractionEvent(r) && validExtraction(r.extraction);
     if (k === 'code') return v2 && codeEvent(r) && MAINTAIN_CODES.includes(r.code);
     if (k === 'diagnostic') return v2 && diagnosticEvent(r) && validDiagnostic(r.diagnostic);
+    if (k === 'autoMemo') return v2 && r.autoMemo === true && autoRoute(r);
     if (k === 'addressed') return v2 && r.addressed === true && r.stage === 'route' && r.outcome === 'classified';
     if (Object.hasOwn(enums, k)) return enums[k].includes(r[k]);
     if (Object.hasOwn(numeric, k)) return whole(r[k], numeric[k]);
     const keys = k === 'scores' ? SCORE_KEYS : v2 && k === 'scopeScores' ? SCOPE_KEYS : v2 && k === 'guardScores' && r.scores ? GUARD_KEYS :
+      v2 && k === 'memoScores' && r.scores && !r.addressed ? MEMO_KEYS :
       v2 && k === 'assentScores' && r.scores ? ASSENT_KEYS : v2 && k === 'operationScores' && r.scores && r.addressed === true ? OPERATION_KEYS : null;
     return keys !== null && validScores(r[k], keys) && Object.keys(r[k]).length === keys.length;
   });
@@ -106,6 +110,7 @@ export function createIntentAnalysis(ctx) {
       if (root) r.root = root;
       if (input.addressed === true && stage === 'route' && outcome === 'classified') r.addressed = true;
       for (const [k, vals] of Object.entries(V2_ENUMS)) if (vals.includes(input[k])) r[k] = input[k];
+      if (input.autoMemo === true && autoRoute(r)) r.autoMemo = true;
       if (!r.path && stage === 'route') r.path = ({ 'fast-path': 'fast-path', classified: 'semantic' })[outcome];
       if (!r.action && ['maintain','lookup'].includes(stage)) r.action = stage;
       for (const [k, max] of Object.entries(numeric)) if (Number.isFinite(input[k]) && input[k] >= 0 && input[k] <= max) r[k] = Math.round(input[k]);
@@ -115,6 +120,7 @@ export function createIntentAnalysis(ctx) {
         r.scopeScores = Object.fromEntries(SCOPE_KEYS.map(k => [k, input.scopeScores[k]]));
         if (validScores(input.guardScores, GUARD_KEYS)) r.guardScores = Object.fromEntries(GUARD_KEYS.map(k => [k, input.guardScores[k]]));
         if (validScores(input.assentScores, ASSENT_KEYS)) r.assentScores = Object.fromEntries(ASSENT_KEYS.map(k => [k, input.assentScores[k]]));
+        if (!r.addressed && validScores(input.memoScores, MEMO_KEYS)) r.memoScores = Object.fromEntries(MEMO_KEYS.map(k => [k, input.memoScores[k]]));
         if (input.addressed === true && validScores(input.operationScores, OPERATION_KEYS)) r.operationScores = Object.fromEntries(OPERATION_KEYS.map(k => [k, input.operationScores[k]]));
       }
       if (readerFailureEvent(r)) {

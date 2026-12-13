@@ -13,7 +13,7 @@ export function createIntentRouter({optionsFor,signal,analysis,classifier=classi
   const record = data => {
     try { Promise.resolve(analysis?.({policy:'intent-v2',...data})).catch(()=>{}); } catch { /* optional */ }
   };
-  return async ({text,topic,mid,previous,addressed=false})=>{
+  return async ({text,topic,mid,previous,activeMemos,addressed=false})=>{
     if(isMemoryIntentBlocked(text)){
       record({mid,stage:'route',outcome:'filtered',action:'none',reason:'local_skip'});
       return {action:'none'};
@@ -23,10 +23,12 @@ export function createIntentRouter({optionsFor,signal,analysis,classifier=classi
       signal?.throwIfAborted();
       let metrics={};const opts=await optionsFor('JEV');
       readingSettings=false;
-      const {topic:proposed,...result}=await classifier(text,{...opts,signal,...(addressed&&{addressed:true}),...(previous&&{previous}),onAnalysis:m=>{metrics=m;}});
+      const {topic:proposed,...result}=await classifier(text,{...opts,signal,...(addressed&&{addressed:true}),...(previous&&{previous}),...(!addressed&&activeMemos?.length&&{activeMemos}),onAnalysis:m=>{metrics=m;}});
       const {action}=result;
       const {scope,scopeSource}=result;
-      record({...metrics,action,...(scope&&{scope}),...(scopeSource&&{scopeSource}),mid,stage:'route',outcome:'classified'});
+      record({...metrics,action,...(scope&&{scope}),...(scopeSource&&{scopeSource}),...(result.autoMemo===true&&{autoMemo:true}),mid,stage:'route',outcome:'classified'});
+      // Implicit revisions never enter withdrawal, confirmation or topic selection.
+      if(result.autoMemo===true) return !addressed && action==='maintain' && scope==='session' && scopeSource==='default' ? result : {action:'none'};
       const local=lookupTerms(text,topic);
       const anchored=typeof proposed==='string' && proposed.length<=80 && !isMemoryIntentBlocked(proposed) && (text.includes(proposed)||proposed===topic);
       const subject=anchored?proposed:local.topic, term=subject??local.term;

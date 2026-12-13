@@ -157,3 +157,17 @@ test('the gate reaches the child from its own scope through agent/created, not f
   assert.equal(child.ctx.get('tools').checkGuards({agent,name:'read_around',arguments:{}}),undefined,'only structured_output is gated');
   gate.detach();assert.equal(so(long),undefined,'detached with the worker');gates.delete('child-a');
 });
+
+test('native memo gate requires opened trigger, supports several changes and refuses invented owners',async()=>{
+  const proposal={operations:[{action:'save',category:'约束',text:row.text,sources:save.sources},
+    {action:'retire',id:known.id,expectedVersion:2,sources:save.sources}]};
+  const h=harness(async(task,b)=>{
+    assert.match(task.limits,/working agreements/);
+    assert.match(h.structured(proposal),/Invalid memo batch/);
+    await open(b);assert.equal(h.structured(proposal),undefined);
+    assert.match(h.structured({operations:[{...proposal.operations[1],id:'other'}]}),/update-target-mismatch/);
+    return done(proposal);
+  },{extra:{triggerSeq:3,autoMemo:true}});
+  const r=await h.run();assert.equal(r.action,'memo');assert.deepEqual(r.operations.map(o=>o.action),['save','retire']);
+  assert.deepEqual(r.operations[0].tags,['自动备忘','约束']);
+});

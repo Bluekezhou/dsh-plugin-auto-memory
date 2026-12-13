@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ensureCreatedAt, normalize, schema, validateContent } from '../curated-store.js';
+import { activePins } from '../session-memo.js';
 import { snapshot } from '../dream-store.js';
 import { installForgetTracking } from '../forget-store.js';
 import { isSafe } from '../engine.js';
@@ -92,7 +93,7 @@ function edit(db, n, m, input, revert, sessionScoped, now) {
     return { error: '范围内已存在相同记忆。' };
   db.exec(schema); ensureCreatedAt(db);
   if (sessionScoped) {
-    const other = db.prepare("SELECT text FROM notes WHERE note_key LIKE 'curated:%' AND note_key<>?").all('curated:'+n.id);
+    const other = activePins(db).filter(r=>r.id!==n.id);
     if (other.length >= 24 || other.reduce((sum,r) => sum + Buffer.byteLength(r.text), Buffer.byteLength(text)) > 8192)
       return { error: '超出会话固定记忆容量。' };
   }
@@ -142,6 +143,11 @@ function change(db, action, input, context, now) {
       if (input.validUntil !== null && (!Number.isSafeInteger(input.validUntil) || input.validUntil <= now || input.validUntil > 8640000000000000)) return invalid;
       m.validUntil = input.validUntil; m.reviewedAt = now; break;
     default: return invalid;
+  }
+  if (context.scope==='session' && n.kind==='curated' && ['restore','review'].includes(action) && !m.archived && !expired(m,now)) {
+    const other=activePins(db).filter(r=>r.id!==n.id);
+    if(other.length>=24 || other.reduce((sum,r)=>sum+Buffer.byteLength(r.text),Buffer.byteLength(n.text))>8192)
+      return {error:'超出会话固定记忆容量。'};
   }
   setMeta(db,n.id,m);
   return { id:n.id, version:n.version };

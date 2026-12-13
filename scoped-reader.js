@@ -1,3 +1,5 @@
+import {memoVersions} from './session-memo.js';
+import {visibleRows} from './library/meta.js';
 import {scopeKeys} from './scopes.js';
 import {isSafe} from './engine.js';
 
@@ -5,10 +7,11 @@ const tiers=['session','project','workspace','system'];
 const importance = new WeakMap();
 const repeatKey = r=>r.text.normalize('NFKC').toLowerCase().trim();
 function readRows(db,scope,exclude,pinned,library){
-  const metadata=library?.visibleRows(db);
+  const metadata=library?.visibleRows(db) ?? (scope==='session'?visibleRows(db):undefined);
   const now=Date.now();
   const statement='SELECT note_key,message_id,text,tags FROM notes '+(pinned?"WHERE note_key LIKE 'curated:%' ":'')+'ORDER BY id DESC'+(metadata?.size?'':' LIMIT 512');
   const rows=[];
+  const automatic=scope==='session'?memoVersions(db,{includeCorrections:true}):null;
   for(const r of db.prepare(statement).all()){
     const meta=metadata?.get(r.note_key);
     if(meta?.archived || (meta?.validUntil!=null && meta.validUntil<=now))continue;
@@ -16,6 +19,7 @@ function readRows(db,scope,exclude,pinned,library){
     let tags;try{tags=JSON.parse(r.tags)}catch{continue;}
     if(!Array.isArray(tags)||tags.length>16||!tags.every(t=>isSafe(t)&&!/^(private|secret|sensitive|私密|隐私|敏感)$/iu.test(t.trim())))continue;
     const row={text:r.text,tags,scope,kind:r.note_key.startsWith('curated:')?'模型总结':'用户原话'};
+    if(automatic?.has(r.note_key))Object.defineProperty(row,'memo',{value:{id:r.note_key.slice(8),version:automatic.get(r.note_key)}});
     if(meta)importance.set(row,(meta.locked?6:0)+meta.importance);
     rows.push(row);
   }
@@ -108,12 +112,16 @@ export function createScopedReader({store,ranker,optionsFor,signal,features}){
   function readPinned(session){const key=visibleKeys(session)?.session;
     return key?(store(key,false,db=>readRows(db,'session',new Set(),true,library))??[]):[];
   }
+  function snapshot(session){
+    if(!visibleKeys(session)?.session)return null;
+    return readPinned(session);
+  }
   async function recall(session,query,{signal:callerSignal,excludeIds=[],onScores}={}){
     if(signal.aborted||callerSignal?.aborted||!isSafe(query))return [];
     const keys=visibleKeys(session);if(!keys?.project)return [];
     const exclude=new Set(excludeIds),buckets=tiers.map(t=>keys[t]?store(keys[t],false,db=>readRows(db,t,exclude,false,library))??[]:[]);
     if(policy && (policy.mode(session)==='local'||!buckets.some(b=>b.length)))return [];
-    const rows=recallCandidates(buckets,query,{reserve:true});
+    const rows=recallCandidates(buckets.map(b=>b.filter(r=>!r.memo)),query,{reserve:true});
     const owner=new Map(rows.map(r=>[repeatKey(r),r]));
     if(!rows.length)return [];
     const bounded=callerSignal?AbortSignal.any([signal,callerSignal]):signal;
@@ -150,5 +158,5 @@ export function createScopedReader({store,ranker,optionsFor,signal,features}){
   async function lookup(session,query,opts){opts?.signal?.throwIfAborted();const hits=local(session,query);return hits.length?hits.slice(0,3):recall(session,query,opts);}
   function listScope(session,scope,{contains='',offset=0}={}){const rows=local(session,contains,scope);return {rows:rows.slice(offset,offset+20),total:rows.length,nextOffset:offset+20<rows.length?offset+20:null};}
   const listProject=(s,args)=>listScope(s,'project',args);
-  return {readPinned,recall,lookup,listProject,listScope};
+  return {readPinned,snapshot,recall,lookup,listProject,listScope};
 }
