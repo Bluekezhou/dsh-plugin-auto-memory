@@ -43,8 +43,8 @@ export function triggerGate({ state, sessions, config, now }) {
   return { ok: true };
 }
 
-export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyConfig, now = Date.now, log = line => console.info(line) }) {
-  const scanned = new Map();
+export function createDreamScheduler(ctx, { features, store, listKeys, readConfig, modifyConfig, now = Date.now, log = line => console.info(line) }) {
+  const scanned = new Map(), reflected = new Map();
   const fired = new Map(); // partition key -> an admitted wake-up, with the lastDreamAt and retryAfter of the partition then
   let listed, reconciledAt = 0, running = null;
   const journal = record => { try { log('[memory-dream] ' + JSON.stringify(record)); } catch { /* observational */ } };
@@ -157,10 +157,17 @@ export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyC
 
   async function maybeTrigger(session) {
     try {
+      if (features && [features.policy.mode(),features.policy.mode(session)].some(m=>['local','paused'].includes(m)))return;
       const keys = scopeKeys(session);
       if (!keys?.project || isDreamSession(session)) return;
       const { config } = await readConfig();
       if (config.enabled !== true) return;
+      // Reflection also works before the project has two saved notes. It requires
+      // independent opt-in, cross-session evidence, and a separate JEV budget.
+      if (features && features.policy.mode(session)==='standard' && now()-(reflected.get(keys.project)??0)>=SCAN_MS) {
+        reflected.set(keys.project,now());
+        void features.reflection.review(keys.project).catch(()=>journal({outcome:'reflection-failed',scope:'project'}));
+      }
       if (now() - reconciledAt > RECONCILE_MS) await reconcile();
       const rows = await sessions();
       if (!rows) return;
@@ -169,7 +176,7 @@ export function createDreamScheduler(ctx, { store, listKeys, readConfig, modifyC
         if (now() - (scanned.get(key) ?? 0) < SCAN_MS) continue;
         scanned.set(key, now());
         const state = store(key, false, db => readState(db));
-        if (!state) continue;
+        if (!state || (features && !features.policy.shouldDream(state))) continue;
         const since = state.lastDreamAt ?? 0, fresh = countNew(rows, since, scope === 'project' ? key : undefined, gone);
         const gate = triggerGate({ state, sessions: fresh, config, now: now() });
         // A wake-up that left no trace in the partition is not repeated within the hold.

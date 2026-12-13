@@ -1,7 +1,7 @@
 import { isSafe } from './engine.js';
 import { normalize } from './curated-store.js';
 import { LIMITS, noteIssue, validTags } from './proposal.js';
-import { fingerprint } from './dream-store.js';
+import { fingerprint, legacyFingerprint } from './dream-store.js';
 
 export const DREAM_LIMITS = Object.freeze({ operations: 12, mergeMin: 2, mergeMax: 6, summaryMax: 400, rejections: 3 });
 export const dreamLimitsText = `operations: at most ${DREAM_LIMITS.operations}; every memory id may be a target of only one operation and a memory named in "by" may not be a target; ` +
@@ -13,7 +13,7 @@ export const dreamLimitsText = `operations: at most ${DREAM_LIMITS.operations}; 
 const REASONS = { rewrite: ['absolute-date', 'tighten', 'retag'], retire: ['duplicate', 'superseded', 'stale'] };
 const datePattern = /(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{4}\/\d{1,2}\/\d{1,2})/u;
 const hints = {
-  batch: 'hasMore must be boolean; use true only with a full batch of 12 operations',
+  batch: 'hasMore must be boolean; use true only with a full batch at the current operationBudget',
   shape: 'pass {summary, operations}; each operation is {op, targets, text?, tags?, sources?, reason?, by?} with targets a list of memory ids from dream_status',
   summary: `summary must be 1-${DREAM_LIMITS.summaryMax} plain characters`,
   'too-many': `submit at most ${DREAM_LIMITS.operations} operations; keep the most valuable ones`,
@@ -67,7 +67,7 @@ export function validateDream(args, ctx) {
   const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
   if (!summary || summary.length > DREAM_LIMITS.summaryMax || !isSafe(summary)) return reject('summary');
   if (args.operations.length > DREAM_LIMITS.operations) return reject('too-many');
-  if (args.hasMore !== undefined && (typeof args.hasMore !== 'boolean' || (args.hasMore && args.operations.length !== DREAM_LIMITS.operations))) return reject('batch');
+  if (args.hasMore !== undefined && (typeof args.hasMore !== 'boolean' || (args.hasMore && args.operations.length !== (ctx.limit ?? DREAM_LIMITS.operations)))) return reject('batch');
   const targeted = new Set(), named = new Set(), out = [], dropped = [];
   for (const [index, raw] of args.operations.entries()) {
     if (!fields(raw, ['op', 'targets', 'text', 'tags', 'sources', 'reason', 'by']) || !Array.isArray(raw.targets) || !raw.targets.every(t => typeof t === 'string')) return reject('shape', index);
@@ -132,7 +132,7 @@ export function validateDream(args, ctx) {
     a.targets.forEach(id => targeted.add(id));
     op.pending = a.op === 'promote' || needsReview(op);
     op.fingerprint = fingerprint(op);
-    if (suppressed.has(op.fingerprint)) { dropped.push({ ...op, state: 'dropped', reason: 'declined-before' }); continue; }
+    if (suppressed.has(op.fingerprint) || (op.op==='promote' && suppressed.has(legacyFingerprint(op)))) { dropped.push({ ...op, state: 'dropped', reason: 'declined-before' }); continue; }
     out.push(op);
   }
   return { ok: true, value: { summary, operations: out, dropped } };

@@ -394,3 +394,15 @@ test('settings page carries the Dream block: its form saves flat switches, and h
   assert.deepEqual(posts.at(-1), { action: 'confirm', key: 'system', runId: 'd_000000000000000002', accept: [0], decline: [] });
   pageCleanup();
 });
+
+test('memory center uses a native sidebar page and header utility, not a composer dock',()=>{
+  let module,tab;const slots=[];
+  vm.runInNewContext(src,{window:{__ModuleLoader__:{load:m=>module=m}}});
+  const plugin=module.factory(()=>({}));
+  plugin.apply({effect:fn=>fn(), locale:{register(){},bind:()=>k=>k},inputTriggers:{registerSource(){}},
+    sidebarRight:{},sidebarRightTabs:{register:def=>{tab=def;}},slots:{inject:(_,fn)=>fn(),register:def=>slots.push(def)}});
+  assert.equal(tab.kind,'auto-memory-center');assert.equal(tab.keepMounted,true);
+  assert.ok(slots.some(s=>s.name==='sidebar.right.pane.tab'&&s.key===tab.id));
+  assert.ok(slots.some(s=>s.name==='conversation.session.header.utilities'&&s.id===tab.id));
+  assert.deepEqual(slots.filter(s=>s.name==='conversation.input.dock').map(s=>s.id),['auto-memory.dream','auto-memory.tasks']);
+});

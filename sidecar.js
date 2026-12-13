@@ -28,7 +28,7 @@ function verified(row,session,event,id) {
 }
 const diagnostics=new Map([['transport','会话模型调用失败或响应流未正常结束'],['empty-output','会话模型没有返回可用文本'],['timeout','会话模型提取超时'],['truncated','会话模型输出超过提取限制或被截断'],['invalid-json','会话模型输出不是有效的 JSON'],['unsupported-action','会话模型返回了不支持的记忆操作'],['invalid','记忆提案的格式、选项或引用未通过校验'],['worker-error','读取或处理记忆证据失败'],['unavailable','会话模型不可用']]);
 
-export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAnalysis,worker=createNativeWorker(ctx,registry),sessionReader,evidenceFor=buildEvidence,deadlineMs=WORKER_TIMEOUT_MS+30000}) {
+export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAnalysis,features,worker=createNativeWorker(ctx,registry),sessionReader,evidenceFor=buildEvidence,deadlineMs=WORKER_TIMEOUT_MS+30000}) {
   // The outer deadline must outlive the worker's own timeout plus log reading, so
   // a slow extraction is reported by the worker as `timeout`, not cut off here.
   const pending=new WeakMap(), busy=new Map();
@@ -41,7 +41,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
     const agent=agentOf(session), control=new AbortController();
     const origin=channel(session,replyId,input);
     let ticket;
-    const alive=()=>!signal.aborted && !control.signal.aborted && agent && agentOf(session)===agent && agent.session===session &&
+    const alive=()=>!signal.aborted && !control.signal.aborted && (!features||!['local','paused'].includes(features.policy.mode(session))) && agent && agentOf(session)===agent && agent.session===session &&
       !ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id) && (ticket ? pending.get(session)===ticket && ticket.until>Date.now() && channel(session,replyId,input)===origin : (!hint.isCurrent || hint.isCurrent())) && scopeKeys(session)?.[scope]===key && scopeKeys(session)?.project===projectKey;
     if(!alive())return true;
     let readerFailure,stats,code;
@@ -63,7 +63,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='curated_requests'").get() &&
         !!db.prepare('SELECT 1 FROM curated_requests WHERE request_id=?').get(requestId)));
       if(seen()){analysis('skipped','duplicate');return true;}
-      const route=agent.model?.current?.();
+      const route=features?.policy.model('maintain')??agent.model?.current?.();
       if(!route?.provider || !route?.model){await receipt('未保存：当前会话没有可用的模型。','failed','model-unavailable');return true;}
       // The real host binds a single persisted session; never substitute a recent
       // ring buffer when the log is unavailable. Legacy embedders inject evidence.
@@ -125,6 +125,9 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         taskSignal.throwIfAborted();analysis('inspecting');
         let extraction;
         stats=undefined;code=undefined;
+        if(features && (['local','paused'].includes(features.policy.mode(session)) || !features.policy.reserve('maintain'))){
+          await receipt('未保存：当前隐私模式或每日记忆预算不允许提取。','failed','policy-blocked');return true;
+        }
         const result=await worker({text:input,evidence,known,options:{parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;},onStats:d=>{stats=d;}}});
         taskSignal.throwIfAborted();if(!alive())return;
         if(result && (Object.hasOwn(result,'scope') || Object.hasOwn(result,'scopeSource')))throw Error();
@@ -150,7 +153,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
           const committed=store(key,true,db=>{
             const r=applyCurated(db,{...result,sources,requestId,messageId:mid},{sessionScoped:scope==='session'});
             if(scope==='session' && r.status!=='duplicate'){
-              const active=listCurated(db,25);if(active.length>24 || active.reduce((n,row)=>n+Buffer.byteLength(row.text),0)>8192)throw quota;
+              const active=listCurated(db,25,{includeProtected:true});if(active.length>24 || active.reduce((n,row)=>n+Buffer.byteLength(row.text),0)>8192)throw quota;
             }
             return r;
           });

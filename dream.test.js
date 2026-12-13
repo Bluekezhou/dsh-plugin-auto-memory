@@ -15,7 +15,7 @@ let counter = 0;
 const save = (store, key, text, tags, quote) => store(key, true, db => applyCurated(db, { action: 'save', requestId: 'r' + (++counter), messageId: 'm' + counter, text, tags, sources: [src(counter, quote)] }));
 const notes = (store, key) => store(key, false, db => db.prepare('SELECT text FROM notes ORDER BY id').all().map(r => r.text)) ?? [];
 
-function setup(t, { now = () => Date.now(), services = {} } = {}) {
+function setup(t, { now = () => Date.now(), services = {}, features } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dream-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const profile = join(root, 'profile'), cwd = join(root, 'project'), other = join(root, 'other');
@@ -26,7 +26,7 @@ function setup(t, { now = () => Date.now(), services = {} } = {}) {
     get: k => (services[k] ?? (k === 'profileContext' ? { dir: profile } : k === 'workspaceRegistry' ? { list: () => [{ path: other, title: 'Other' }] } : undefined)), logger: { warn() {} } };
   const storage = createStorage(ctx);
   // mount() loads the Dream host entry once more, as a plugin reload does.
-  const mount = () => installDream(ctx, { store: storage.store, listKeys: storage.listKeys, now, log: l => lines.push(l) });
+  const mount = () => installDream(ctx, { features, store: storage.store, listKeys: storage.listKeys, now, log: l => lines.push(l) });
   mount();
   const appended = [];
   function agent(id = 'session-dream', header = {}) {
@@ -410,4 +410,23 @@ test('sensitive edits and stale retirements wait for the owner even in direct pr
   await preStep(a, [human()]);
   await a.call('dream_confirm', { runId: r.runId, accept: [1], decline: [0] });
   assert.deepEqual(notes(store, key), ['只有用户明确要求时才允许重启服务。']);
+});
+
+test('Dream honors a smaller operation budget, reserves once per run and reports signals', async t => {
+  let privacy='standard', reservations=0, reviews=0;
+  const features={policy:{mode:()=>privacy, dreamBudget:()=>1,shouldDream:()=>true,reserve:()=>++reservations===1},
+    reflection:{review:async()=>{reviews++;}},feedback:{signals:()=>({candidates:2,hits:1})}};
+  const {store,key,agent,preStep}=setup(t,{features});
+  const a=agent();
+  const ids=['First rule here.','Second rule here.'].map(text=>save(store,key,text,['rules'],text).id);
+  privacy='local';assert.equal((await preStep(a,[reminder()])).kind,'reject');assert.equal(reservations,0);
+  privacy='standard';assert.equal((await preStep(a,[reminder()])).kind,'enter');
+  const snapshot=await a.call('dream_status',{});
+  assert.equal(snapshot.operationBudget,1);assert.equal(snapshot.notes[0].feedback.hits,1);
+  assert.equal(reservations,1);assert.equal(reviews,1);
+  const operations=ids.map((id,i)=>({op:'rewrite',targets:[id],tags:['rules'],reason:'tighten',text:i?'Second rule.':'First rule.'}));
+  await assert.rejects(a.call('dream_apply',{summary:'Tighten.',operations}),/at most 1/);
+  const result=await a.call('dream_apply',{summary:'First only.',operations:operations.slice(0,1),hasMore:true});
+  assert.equal(result.morePending,true);
+  await assert.rejects(a.call('dream_status',{}),/预算/);
 });

@@ -179,7 +179,7 @@ export function createForgetDialog({ search, retire, deliver, signal, classify, 
         if (ticket) return false; // Task replies never become new classification inputs.
         let previous;
         try { previous = contextOf(session,event); } catch { /* optional context */ }
-        try { result = await classify?.({text,...(addressedBody!==null&&{addressed:true}),topic:state?.hint,channel:channel === 'web' ? 'web' : 'feishu',mid:m.id,...(typeof previous === 'string' && previous && {previous})}); }
+        try { result = await classify?.({text,...(addressedBody!==null&&{addressed:true}),topic:state?.hint,channel:channel === 'web' ? 'web' : 'feishu',mid:m.id,...(typeof previous === 'string' && previous && {previous})},session,event); }
         catch { /* unavailable: no writes, no fallback */ }
         if (!alive()) {
           if (result?.action === 'maintain') observe('maintain','skipped',{action:'maintain',reason:'stale',path:'semantic'});

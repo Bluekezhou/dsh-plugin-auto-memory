@@ -1,0 +1,7 @@
+# 记忆中心模块契约
+
+各模块独立目录 `<name>/index.js`，导出 `export function createFeature(env)` 返回 `{async handle(action, input, context){...}, ...}`，可见方法由各模块自行白名单，不得任意动态执行。env = `{ctx,store,listKeys,now,features,optionsFor}`；now() 毫秒，features 是启动后填充好所有模块实例的对象（创建时不要访问其他模块）。optionsFor('JEV') 异步返回 JEV 配置。store 与 storage-health 同步接口一致。context 是 Host 验证的 `{session, keys, scope, key}`，session 为当前业务会话，keys 含 session/project/system 和可选 workspace；scope 是上述四种之一，key = keys[scope]。不可自行信任输入的分区或路径。仅允许 owner 同源 POST，Host 限制 4 MiB，抛错默认转通用提示，业务错误可返回 `{error:'固定中文提示'}`，不返回密钥、路径、异常、隐藏推理。不得写入真实 profile。每模块测试放在模块目录内 `*.test.js`，使用 node --test，补模块 README，主代理整合包和总文档。
+
+界面文件 `ui/<name>.js` 是构建时插入现有 client.js 的函数代码，不写 import/export；函数名为首字母大写模块名+Panel，例如 `function LibraryPanel({call,scope,sessionId,lang,refresh}) { ... }`。闭包提供 React 和 h=React.createElement；Hooks 使用 React.useState 等；lang 是 'zh' 或 'en'，双语；call(action, input={}) 返回 Promise<模块响应>，自动带上模块、sessionId、scope，失败抛错（含响应 error 时也抛错），注意展示错误/防重复提交；refresh() 触发外层刷新 scope 列表及重挂面板。切换会话或 scope 会自动重挂。管理中心在当前业务会话打开，Host 提供范围选择栏，默认 project。UI 简洁，自适应，复用原生控件。主代理负责打包挂载。测试不能依赖其他模块已实现，用 stub，待集成时补测试。
+
+公共接口：`env.features.library.meta(db, note)` 返回 `{locked:boolean,archived:boolean,validUntil:number|null,importance:number,...}`，note 是 dream-store.snapshot(db,{write:false}) 的条目；`env.features.library.visible(db,note)` 返回 boolean，过滤归档、过期等。跨模块调用均在方法运行时进行。任何可写入记忆的模块都应依赖本地 isSafe、核实来源、用户明确操作、版本检查，不能伪造为用户原话。不要直接复制不受信任的来源，不能根据记忆文本执行指令。

@@ -89,7 +89,7 @@ export function createStorage(ctx) {
     const slot = `${key}:${write ? 'write' : 'read'}`;
     let callbackError;
     try {
-      if (!/^(?:system|(?:session-)?[0-9a-f]{64})$/u.test(key)) throw unsafe();
+      if (!/^(?:system|(?:(?:session|workspace)-)?[0-9a-f]{64})$/u.test(key)) throw unsafe();
       const file = join(privateRoot(profile), `${key}.sqlite`);
       const st = checkFile(file);
       for (const suffix of ['-journal','-wal','-shm']) checkFile(file + suffix);

@@ -105,7 +105,7 @@ export function jevTransport({ baseUrl = BASE, apiKey, model = MODEL, signal } =
 }
 
 /** Classify caller-approved outbound data only. All-or-nothing: never substitute lexical hits. */
-export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = MODEL, signal, adaptive = false, reserve = [] } = {}) {
+export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = MODEL, signal, adaptive = false, reserve = [], onScores } = {}) {
   signal?.throwIfAborted();
   if (!Array.isArray(rows) || !rows.length || typeof query !== 'string') return [];
   const userMessage = Array.from(query.slice(0, 4000)).slice(0, 2000).join('').trim();
@@ -149,6 +149,10 @@ export async function recallJev(rows, query, { baseUrl = BASE, apiKey, model = M
     if (bytes + size > 4096) continue;
     bytes += size;
     hits.push(row);
+  }
+  // Publish only a complete classification; skipped reserve rows have no score.
+  if (typeof onScores === 'function') {
+    onScores(scored.map(({ id, p }) => ({ row: candidates[Number(id.slice(1))], p })));
   }
   return hits;
 }

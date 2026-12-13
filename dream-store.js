@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { applyCurated, ensureCreatedAt, normalize } from './curated-store.js';
 import { installForgetTracking } from './forget-store.js';
+import { meta, protectedMeta, unpack, visibleRows } from './library/meta.js';
 
 // Dream state lives in each partition database next to the memories it curates,
 // so SQLite's own locking orders it across processes sharing one profile.
@@ -32,7 +33,9 @@ export function installDreamTracking(db) {
 /** Read-only state; a database that never saw a write has no row and counts as never dreamed. */
 export function readState(db) {
   const row = has(db, 'dream_state') ? db.prepare('SELECT * FROM dream_state WHERE id = 1').get() : undefined;
-  const active = has(db, 'notes') ? db.prepare('SELECT COUNT(*) AS n FROM notes').get().n : 0;
+  const now = Date.now();
+  let active = has(db, 'notes') ? db.prepare('SELECT COUNT(*) AS n FROM notes').get().n : 0;
+  for (const m of visibleRows(db).values()) if (protectedMeta(m,now)) active--;
   const pendingUntil = has(db, 'dream_runs') ? db.prepare("SELECT MAX(expires_at) AS until FROM dream_runs WHERE status = 'pending'").get().until : null;
   return { morePending: !!row?.more_pending, pendingUntil, lastDreamAt: row?.last_dream_at ?? null, lastStatus: row?.last_status ?? null, retryAfter: row?.retry_after ?? null,
     changesSince: row ? row.changes_since : active, leaseOwner: row?.lease_owner ?? null, leaseUntil: row?.lease_until ?? null, active };
@@ -99,6 +102,15 @@ export function snapshot(db, { write = true } = {}) {
   return out;
 }
 
+/** Library views need all rows; Dream must not even propose protected ones. */
+export function dreamSnapshot(db, { write = true, now = Date.now() } = {}) {
+  const notes = snapshot(db, { write });
+  if (!has(db, 'library_meta')) return notes;
+  const blocked = new Set(db.prepare('SELECT * FROM library_meta').all()
+    .filter(row => protectedMeta(unpack(row), now)).map(row => row.id));
+  return notes.filter(note => !blocked.has(note.id));
+}
+
 /** All versions of one model summary, for read_memory. */
 export function history(db, id) {
   if (!has(db, 'curated_versions')) return [];
@@ -110,16 +122,18 @@ export function history(db, id) {
 /** Versions whose time is unknown and the first source that could date them. */
 export function undated(db, limit = 64) {
   if (!has(db, 'curated_versions')) return [];
-  if (!db.prepare('PRAGMA table_info(curated_versions)').all().some(c => c.name === 'created_at'))
-    return db.prepare('SELECT id, version, sources FROM curated_versions LIMIT ?').all(limit)
-      .map(r => ({ id: r.id, version: r.version, source: parse(r.sources, [])[0] })).filter(r => r.source?.sessionId && Number.isSafeInteger(r.source.seq));
-  return db.prepare('SELECT id, version, sources FROM curated_versions WHERE created_at IS NULL LIMIT ?').all(limit)
+  const dated = db.prepare('PRAGMA table_info(curated_versions)').all().some(c => c.name === 'created_at');
+  const filter = has(db, 'library_meta') ? `AND NOT EXISTS (SELECT 1 FROM library_meta m
+    WHERE m.id=v.id AND (locked OR archived OR valid_until<=?))` : '';
+  return db.prepare(`SELECT id, version, sources FROM curated_versions v WHERE ${dated ? 'created_at IS NULL' : '1'} ${filter} LIMIT ?`)
+    .all(...(filter ? [Date.now(),limit] : [limit]))
     .map(r => ({ id: r.id, version: r.version, source: parse(r.sources, [])[0] })).filter(r => r.source?.sessionId && Number.isSafeInteger(r.source.seq));
 }
 export function setDates(db, dates) {
   ensureCreatedAt(db);
   const put = db.prepare('UPDATE curated_versions SET created_at = ? WHERE id = ? AND version = ? AND created_at IS NULL');
-  for (const d of dates) if (Number.isSafeInteger(d.time) && d.time > 0) put.run(d.time, d.id, d.version);
+  const now = Date.now();
+  for (const d of dates) if (Number.isSafeInteger(d.time) && d.time > 0 && !protectedMeta(meta(db,d),now)) put.run(d.time, d.id, d.version);
 }
 
 /** Normalized texts this partition has retired; a Dream must not resurrect them. */
@@ -129,7 +143,9 @@ export function retiredTexts(db) {
 }
 
 // Current revision of one target, or null when it changed or vanished since the snapshot.
-function current(db, ref) {
+export const canDream = (db, ref, now = Date.now()) => !!current(db, ref, now);
+function current(db, ref, now = Date.now()) {
+  if (protectedMeta(meta(db, ref), now)) return null;
   if (ref.id.startsWith('o_')) {
     if (ref.version !== 1) return null;
     return db.prepare('SELECT n.* FROM notes n JOIN forget_generations g USING(note_key) WHERE g.generation = ?').get(ref.id.slice(2)) ?? null;
@@ -215,7 +231,7 @@ export function retirePromotedOrigins(db, runId, targets) {
     return { ...t, state: 'applied' };
   });
 }
-export function sourcesFor(db, ref) { return sourcesOf(db, ref); }
+export function sourcesFor(db, ref) { return canDream(db, ref) ? sourcesOf(db, ref) : []; }
 /** Undo a promotion: retire the system copy unless it changed, then restore each origin copy. */
 export function retireProduct(db, runId, ref) {
   installForgetTracking(db);
@@ -264,7 +280,12 @@ export function acknowledge(db, runId) {
   installDreamTracking(db);
   db.prepare('UPDATE dream_runs SET acknowledged = 1 WHERE id = ?').run(runId);
 }
-export const fingerprint = op => digest([op.op, [...op.targets.map(t => t.id)].sort(), op.text ? normalize(op.text) : null]);
+// A declined scope expansion stays declined when the assistant merely rephrases it.
+// Use the real project and revision, not the ephemeral p1/p2 reference ordering.
+export const fingerprint = op => op.op==='promote'
+  ? digest(['promote-v2',op.targets.map(t=>JSON.stringify([t.key??null,t.ref??t.id,t.version])).sort()])
+  : legacyFingerprint(op);
+export const legacyFingerprint = op => digest([op.op, [...op.targets.map(t => t.id)].sort(), op.text ? normalize(op.text) : null]);
 export function suppressed(db, now) {
   if (!has(db, 'dream_suppressions')) return new Set();
   return new Set(db.prepare('SELECT fingerprint FROM dream_suppressions WHERE until > ?').all(now).map(r => r.fingerprint));
@@ -277,7 +298,8 @@ export function suppress(db, prints, now) {
 
 function restore(db, ref, by) {
   const h = db.prepare('SELECT * FROM forget_history WHERE id = ? AND version = ? AND retired_by = ?').get(ref.id, ref.version, by);
-  if (!h || db.prepare('SELECT 1 FROM notes WHERE note_key = ?').get(h.note_key)) return false;
+  const m = meta(db, ref);
+  if (!h || protectedMeta(m, Date.now()) || db.prepare('SELECT 1 FROM notes WHERE note_key = ?').get(h.note_key)) return false;
   if (!ref.id.startsWith('o_')) {
     if (db.prepare('SELECT 1 FROM curated_heads WHERE id = ? OR normalized = ?').get(ref.id, normalize(h.text))) return false;
     db.prepare('INSERT INTO curated_heads(id, version, normalized) VALUES (?,?,?)').run(ref.id, ref.version, normalize(h.text));
@@ -285,6 +307,9 @@ function restore(db, ref, by) {
   // Remove the history row first so the forget_replay trigger admits the original again.
   db.prepare('DELETE FROM forget_history WHERE id = ? AND version = ?').run(ref.id, ref.version);
   db.prepare('INSERT INTO notes(note_key, message_id, text, tags) VALUES (?,?,?,?)').run(h.note_key, h.message_id, h.text, h.tags);
+  if (m.revision && ref.id.startsWith('o_')) {
+    db.prepare(`UPDATE library_meta SET id=(SELECT 'o_'||generation FROM forget_generations WHERE note_key=?) WHERE id=?`).run(h.note_key, ref.id);
+  }
   return true;
 }
 
@@ -305,11 +330,9 @@ export function undoOperations(db, runId, ops, { sessionScoped = false } = {}) {
         } else if (op.op === 'merge') {
           // A kept target never left; only the retired ones come back.
           const kept = op.targets.find(t => t.id === op.after.id);
-          if (!kept) {
-            const row = current(db, op.after);
-            if (!row) throw Object.assign(new Error('changed'), { code: 'changed' });
-            retireRow(db, op.after, row, undoBy);
-          }
+          const row = current(db, op.after);
+          if (!row) throw Object.assign(new Error('changed'), { code: 'changed' });
+          if (!kept) retireRow(db, op.after, row, undoBy);
           for (const t of op.targets) if (t.id !== op.after.id && !restore(db, t, by)) throw Object.assign(new Error('changed'), { code: 'changed' });
         } else if (op.op === 'rewrite') {
           if (!current(db, op.after)) throw Object.assign(new Error('changed'), { code: 'changed' });

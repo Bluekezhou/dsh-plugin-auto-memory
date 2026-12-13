@@ -79,7 +79,7 @@ const queryParams = { type: 'object', additionalProperties: false, required: ['q
   properties: { query: { type: 'string', description: 'Nonblank topic or question to recall, at most 2000 characters.' } } };
 const string = { type: 'string' };
 const output = { type: 'array', items: { type: 'object', additionalProperties: false,
-  required: ['text', 'tags', 'kind'], properties: { text: string, tags: { type: 'array', items: string }, kind: string, scope: {type:'string',enum:['session','project','system']} } } };
+  required: ['text', 'tags', 'kind'], properties: { text: string, tags: { type: 'array', items: string }, kind: string, scope: {type:'string',enum:['session','project','workspace','system']} } } };
 
 /** Host registration is effect-owned by the injected tools context. Only the
  * trusted execution context supplies identity; query is never parsed as routing. */
@@ -111,7 +111,7 @@ export function registerQueryMemory(ctx, recall, listProject) {
         // Never return storage columns, paths, message IDs or audit/source records.
         return (Array.isArray(hits) ? hits : []).slice(0, 3).filter(r => safe(r?.text) && Array.isArray(r.tags) &&
           r.tags.length <= 16 && r.tags.every(t => typeof t === 'string' && t.length <= 64 && safe(t)))
-          .map(({ text, tags, kind, scope }) => ({ text, tags, kind: kind === '模型总结' ? kind : kind === '用户原话' ? kind : '历史记忆', ...(['session','project','system'].includes(scope)?{scope}:{}) }));
+          .map(({ text, tags, kind, scope }) => ({ text, tags, kind: kind === '模型总结' ? kind : kind === '用户原话' ? kind : '历史记忆', ...(['session','project','workspace','system'].includes(scope)?{scope}:{}) }));
       },
     }, { when: ({ agent }) => main(agent?.session) });
   }

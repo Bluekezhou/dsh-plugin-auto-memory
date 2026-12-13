@@ -3,7 +3,7 @@ import { DREAM_PRESET, isDreamSession, markDreamSession, projectKey } from './sc
 import { isSafe } from './engine.js';
 import {
   acquireLease, applyOperations, expirePending, finishLease, fingerprint, gate, history, holdsLease, listRuns, markUndone, newRunId,
-  readRun, readState, restoreOrigins, retiredTexts, retireProduct, retirePromotedOrigins, saveRun, savePromoted, setDates, snapshot,
+  readRun, readState, restoreOrigins, retiredTexts, retireProduct, retirePromotedOrigins, saveRun, savePromoted, setDates, dreamSnapshot, canDream,
   sourcesFor, supersedePending, suppress, suppressed, undated, undoOperations, PENDING_MS, UNDO_MS,
 } from './dream-store.js';
 import { validateDream, dreamHint, dreamLimitsText, DREAM_LIMITS } from './dream-proposal.js';
@@ -23,6 +23,9 @@ const GATE_TEXT = {
   'no-change': '上次整理后记忆没有变化',
   'too-few': '可整理的记忆少于 2 条',
   lease: '另一次整理正在进行',
+  policy: '当前隐私模式暂停记忆整理',
+  budget: '已达到记忆整理预算',
+  adaptive: '变化较少，等待下一批',
   pending: '上一批整理仍在等待确认',
   'retry-later': '上次整理未完成，稍后自动重试',
   stray: '提醒投递到了普通会话，任务目标不是整理会话',
@@ -39,7 +42,7 @@ const isDreamReminder = m => isReminder(m) && ['system', 'project'].some(scope =
  * session of the auto-memory-dreamer preset. Tools and gates live in this host
  * entry so a plugin reload replaces them; the preset only selects the persona.
  */
-export function installDream(ctx, { store, listKeys, now = Date.now, log = line => console.info(line), config, onPending } = {}) {
+export function installDream(ctx, { store, listKeys, now = Date.now, log = line => console.info(line), config, onPending, features } = {}) {
   const runs = new Map(); // session id -> the run of its current turn
   const triggers = new Map(); // session id -> 'schedule' | 'manual' for the open turn
   const humanTurns = new Set(); // sessions whose open turn carries a message the user typed here
@@ -83,14 +86,14 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     // other projects' summaries it could promote. Both are read-only here.
     const notes = [];
     if (scope === 'project') {
-      for (const n of store('system', false, db => snapshot(db, { write: false })) ?? [])
+      for (const n of store('system', false, db => dreamSnapshot(db, { write: false, now:now() })) ?? [])
         if (n.kind === 'curated') notes.push({ ...n, ref: n.id, id: 'sys:' + n.id, key: 'system', writable: false, system: true });
     } else {
       const titles = workspaceTitles();
       let index = 0;
       for (const key of listKeys?.() ?? []) {
         if (key === ownKey) continue;
-        const rows = (store(key, false, db => snapshot(db, { write: false })) ?? []).filter(n => n.kind === 'curated');
+        const rows = (store(key, false, db => dreamSnapshot(db, { write: false, now:now() })) ?? []).filter(n => n.kind === 'curated');
         if (!rows.length) continue;
         index++;
         for (const n of rows) notes.push({ ...n, ref: n.id, id: `p${index}:${n.id}`, key, project: index, projectTitle: titles.get(key) ?? `项目 ${index}`, writable: false });
@@ -99,8 +102,9 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     return notes.sort((a, b) => (b.recordedAt ?? 0) - (a.recordedAt ?? 0)).slice(0, MAX_REFERENCE);
   }
 
+  const reserved = new Set();
   const view = n => ({ id: n.id, kind: n.kind === 'curated' ? '模型总结' : '用户原话', recordedAt: day(n.recordedAt), text: n.text, tags: n.tags,
-    sourceCount: n.sources.length, ...(!n.writable && { readonly: true }), ...(n.projectTitle && { project: n.projectTitle }) });
+    ...(n.feedback && { feedback:n.feedback }), sourceCount: n.sources.length, ...(!n.writable && { readonly: true }), ...(n.projectTitle && { project: n.projectTitle }) });
   // What waits for the owner, told in memory texts rather than storage ids.
   const pendingView = r => ({ runId: r.id, scope: r.scope, summary: r.summary, expiresAt: day(r.expiresAt), sessionId: r.sessionId,
     items: r.operations.map((o, index) => ({ index, op: o.op, before: o.targets.map(t => t.text ?? ''), text: o.text ?? '', reason: o.reason ?? '' }))
@@ -150,7 +154,15 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         if (!key) throw Error('This Dream session has no usable project directory.');
         let run = runs.get(session.id);
         if (run && (run.settled || run.scope !== scope)) { if (!run.settled) settle(run, 'incomplete'); run = undefined; }
+        const policy = features?.policy;
+        if (policy && ['local','paused'].includes(policy.mode())) throw Error(GATE_TEXT.policy);
+        const budget = policy?.dreamBudget() ?? DREAM_LIMITS.operations;
+        if (!budget || (!run && policy && !reserved.delete(session.id) && !policy.reserve('dream'))) throw Error(GATE_TEXT.budget);
+        if (!run && scope==='project' && features) {
+          try { await features.reflection.review(key); } catch { journal({outcome:'reflection-failed',scope}); }
+        }
         const dates = await eventTimes(store(key, false, db => undated(db)) ?? []);
+        if (policy && ['local','paused'].includes(policy.mode())) throw Error(GATE_TEXT.policy);
         const id = run?.id ?? newRunId();
         let data;
         try {
@@ -158,7 +170,10 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
             acquireLease(db, id, now());
             setDates(db, dates);
             expirePending(db, now());
-            return { state: readState(db), notes: snapshot(db), retired: retiredTexts(db), suppressed: suppressed(db, now()), pending: listRuns(db, 10).filter(r => r.status === 'pending') };
+            return { state: readState(db), notes: dreamSnapshot(db,{now:now()}).map(n=>{
+              const feedback=features?.feedback.signals(db,n);
+              return feedback?.candidates ? {...n,feedback} : n;
+            }), retired: retiredTexts(db), suppressed: suppressed(db, now()), pending: listRuns(db, 10).filter(r => r.status === 'pending') };
           });
         } catch (error) {
           if (error?.code === 'leased') throw Error('Another Dream holds this partition right now. Stop and report that a Dream is already running.');
@@ -171,6 +186,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         run ??= { id, scope, key, sessionId: session.id, trigger: triggers.get(session.id) ?? 'manual', startedAt: now(), provider: route?.provider, model: route?.model, opened: new Set(), rejections: 0,
           // Whether changes wait for the owner: a setting per scope, falling back to the safe side.
           confirmAll: scope === 'system' ? confirm?.system !== false : confirm?.project === true };
+        run.budget=budget;
         run.snapshotChanges = data.state.changesSince;
         run.opened.clear();
         run.notes = new Map([...writable, ...refs].map(n => [n.id, n]));
@@ -180,7 +196,8 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         return { runId: id, scope, today: day(now()), state: { lastDreamAt: day(data.state.lastDreamAt), changesSince: data.state.changesSince, continuing: data.state.morePending, active: data.state.active },
           notes: writable.map(view), references: refs.map(view), pending: data.pending.map(pendingView),
           confirmation: run.confirmAll ? 'All changes wait for confirmation.' : 'Promotions and sensitive edits wait for confirmation; other edits apply immediately.',
-          limits: dreamLimitsText };
+          limits: dreamLimitsText.replace('at most 12',`at most ${budget}`), operationBudget:budget,
+          guidance:'Use hasMore only for a full batch at the current operationBudget. Feedback counts are hints for review, not evidence or permission to change a memory.' };
       },
     },
     read_memory: {
@@ -189,6 +206,8 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
       async execute(a, exec) {
         const run = requireRun(exec), n = typeof a?.id === 'string' && run.notes.get(a.id);
         if (!n) throw Error('Unknown memory id; use an id listed by dream_status.');
+        if(features && ['local','paused'].includes(features.policy.mode()))throw Error(GATE_TEXT.policy);
+        if(!store(n.key,false,db=>canDream(db,{id:n.ref??n.id,version:n.version},now())))throw Error('Memory changed or protected; refresh dream_status.');
         renew(run);
         run.opened.add(n.id);
         const versions = n.kind === 'curated' ? (store(n.key, false, db => history(db, n.ref ?? n.id)) ?? []) : [];
@@ -200,7 +219,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     dream_apply: {
       description: 'Submit this Dream\'s operations once: merge, rewrite, retire, promote. The host checks them; a rejection names the operation and the rule to fix. An empty operations list records that the memories are already tight.',
       parameters: params({
-        hasMore: { type: 'boolean', description: 'Set true if you filled all 12 slots and still have work for a future Dream.' },
+        hasMore: { type: 'boolean', description: 'Set true if you filled the operationBudget slots and still have work for a future Dream.' },
         summary: { type: 'string', maxLength: DREAM_LIMITS.summaryMax },
         operations: { type: 'array', maxItems: DREAM_LIMITS.operations, items: params({
           op: { type: 'string', enum: ['merge', 'rewrite', 'retire', 'promote'] }, targets: { type: 'array', items: { type: 'string' } },
@@ -211,7 +230,10 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
       }, ['summary', 'operations']),
       async execute(a, exec) {
         const run = requireRun(exec);
-        const verdict = validateDream(a, { scope: run.scope, notes: run.notes, opened: run.opened, retired: run.retired, suppressed: run.suppressed });
+        const limit=Math.min(run.budget,features?.policy.dreamBudget()??DREAM_LIMITS.operations);
+        if(features && ['local','paused'].includes(features.policy.mode())) throw Error(GATE_TEXT.policy);
+        if(!limit || a?.operations?.length>limit)throw Error(`Submit at most ${limit} operations.`);
+        const verdict = validateDream(a, { limit, scope: run.scope, notes: run.notes, opened: run.opened, retired: run.retired, suppressed: run.suppressed });
         if (!verdict.ok) {
           run.rejections++;
           if (run.rejections > DREAM_LIMITS.rejections) { settle(run, 'failed'); throw Error('Too many rejected submissions; this Dream ended without changes. Report the failure briefly.'); }
@@ -296,6 +318,8 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     // Write the system copy first: if it fails nothing changed; if an origin copy
     // cannot be retired afterwards, only a duplicate remains for the next Dream.
     const origin = t => t.key ?? run.key;
+    if(!op.targets.every(t=>store(origin(t),false,db=>canDream(db,{id:t.ref??t.id,version:t.version},now()))))
+      return {...op,state:'dropped',reason:'changed'};
     const sources = op.quotes.map(q => { const t = op.targets.find(x => x.id === q.note); return t && (store(origin(t), false, db => sourcesFor(db, { id: t.ref ?? t.id, version: t.version })) ?? [])[q.index]; }).filter(Boolean);
     if (!sources.length) return { ...op, state: 'dropped', reason: 'changed' };
     const saved = store('system', true, db => savePromoted(db, run.id, index, { text: op.text, tags: op.tags, sources }));
@@ -406,7 +430,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
   }, { global: true });
 
   function settleTurn(session, event) {
-    triggers.delete(session.id); humanTurns.delete(session.id);
+    reserved.delete(session.id); triggers.delete(session.id); humanTurns.delete(session.id);
     const run = runs.get(session.id);
     if (!run) return;
     runs.delete(session.id);
@@ -435,6 +459,8 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
       const stray = payload.step === 1 && !human && (payload.messages ?? []).find(isDreamReminder);
       return stray ? refuse(session, 'stray', reminderScope(textOf(stray)), 'stray') : next();
     }
+    const policy=features?.policy;
+    if(policy && ['local','paused'].includes(policy.mode()))return refuse(session,'skipped','project','policy');
     if (human) humanTurns.add(session.id);
     if (payload.step === 1) {
       const reminder = (payload.messages ?? []).find(isReminder);
@@ -442,9 +468,15 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
       if (reminder && !human) {
         const scope = reminderScope(textOf(reminder)), key = keyOf(session, scope);
         let verdict;
-        try { verdict = key ? gate(store(key, false, db => readState(db)) ?? { active: 0, changesSince: 0, lastDreamAt: null }, now()) : { ok: false, reason: 'too-few' }; }
+        try {
+          const state=key && store(key,false,db=>readState(db));
+          verdict=state ? gate(state,now()) : {ok:false,reason:'too-few'};
+          if(verdict.ok && policy && !policy.shouldDream(state))verdict={ok:false,reason:'adaptive'};
+          if(verdict.ok && policy && (!policy.dreamBudget() || !policy.reserve('dream')))verdict={ok:false,reason:'budget'};
+        }
         catch { verdict = { ok: false, reason: 'retry-later' }; }
         if (!verdict.ok) return refuse(session, 'skipped', scope, verdict.reason);
+        if(policy)reserved.add(session.id);
       }
     }
     return next();
@@ -453,7 +485,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
   ctx.on('agent/disposed', ({ agent }) => {
     const run = runs.get(agent?.session?.id);
     if (run && !run.settled) settle(run, 'failed');
-    runs.delete(agent?.session?.id); triggers.delete(agent?.session?.id); humanTurns.delete(agent?.session?.id); uninstall(agent);
+    reserved.delete(agent?.session?.id); runs.delete(agent?.session?.id); triggers.delete(agent?.session?.id); humanTurns.delete(agent?.session?.id); uninstall(agent);
   }, { global: true });
 
   // The owner has seen a committed run's notice in a conversation; it is not shown again.

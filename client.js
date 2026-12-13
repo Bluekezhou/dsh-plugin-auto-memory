@@ -1,10 +1,12 @@
 window.__ModuleLoader__.load({
   id: 'dsh-plugin-auto-memory',
   factory(require) {
-    const { createElement: h, useState, useRef, useEffect } = require('react');
+    const React = require('react');
+    const { createElement: h, useState, useRef, useEffect } = React;
     const id = 'auto-memory';
     const copy = {
       zh: {
+        centerLanguage: 'zh', centerLoading:'正在读取记忆…', centerError:'记忆中心暂不可用，请刷新页面。', centerNetwork:'连接中断，请检查网络后重试。', centerHint:'隐私、预算、备份和评测在「设置 → 工作区记忆」。', centerTitle: '记忆中心', centerSession: '请先打开一个未归档的普通会话，再查看记忆。', centerLogin:'登录已过期，请重新登录。', centerDenied:'没有访问权限，请使用所有者账户并从原站点打开。', centerStorage:'记忆库暂不可用，请检查存储状态后重试。', centerLarge:'请求内容过大，请减少选择。', centerChanged:'工作区关联已变更，请重新读取。', centerSessionPolicy:'全局默认与本会话例外',
         mentionDescription: '保存、更正或撤回记忆',
         title: '工作区记忆', intro: '要保存记忆，包括明确要求“记住”，必须启用意图识别并配置可用的 JEV 密钥。JEV 判断动作及范围；写入时由当前会话模型提取内容。',
         TAG: 'JEV 消息意图识别', JEV: 'JEV 判定与召回服务', tagHint: '关闭后不再向 JEV 提交消息判定动作，也不新增、更新或撤回记忆。已有记忆仍可查询和召回。旧版已关闭的“被动标签提取”保持关闭。',
@@ -38,6 +40,7 @@ window.__ModuleLoader__.load({
         submitting: '正在提交…', taskTitle: '记忆任务', offline: '暂时无法读取任务，已暂停提交。连接恢复后会自动刷新。', supplement: '补充说明', submitText: '提交说明', stale: '任务已更新或关闭，请查看最新状态。', taskError: '未能确认提交结果，请查看最新任务后重试。', dismiss: '关闭提示', countdown: '{n} 秒后自动隐藏',
       },
       en: {
+        centerLanguage: 'en', centerLoading:'Loading memory…', centerError:'Memory center unavailable. Refresh the page.', centerNetwork:'Connection interrupted. Check your network and retry.', centerHint:'For privacy, limits, backups and evaluation, see Settings → Workspace memory.', centerTitle: 'Memory center', centerSession:'Open an unarchived main conversation to view memory.', centerLogin:'Please sign in again.', centerDenied:'Use the owner account on the original site.', centerStorage:'Memory storage unavailable. Check storage and retry.', centerLarge:'Request too large. Select fewer items.', centerChanged:'Workspace membership changed. Reload to continue.', centerSessionPolicy:'Profile and session override',
         mentionDescription: 'Save, correct or withdraw a memory',
         title: 'Workspace memory', intro: 'Saving memory, even an explicit “remember” request, requires intent recognition and a working JEV API key. JEV determines the action and scope; the conversation model extracts the content.',
         TAG: 'JEV message intent recognition', JEV: 'JEV classification and recall service', tagHint: 'When off, messages are not submitted for action classification, and memories cannot be added, updated or withdrawn. Existing memories remain available for lookup and recall. If passive tagging was off before the upgrade, this switch stays off.',
@@ -444,7 +447,604 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', disabled: busy, onClick: () => done({ action: 'ack', key: notice.key, runId: notice.runId }) }, t('dreamGotIt')))),
         note && h('aside', null, h('p', { role: 'alert' }, t(note)), h('button', { type: 'button', onClick: () => { setNote(''); reload.current(); } }, t('dismiss'))));
     }
-    function Page({ t, call, open }) {
+    // BEGIN memory center (generated: node build-client.mjs)
+    // ui/center.js
+    const centerCss = `
+      .am-center{box-sizing:border-box;min-width:0;color:var(--dsw-alias-label-primary);font:var(--dsw-font-s-14);line-height:1.55;overflow-wrap:anywhere}
+      .am-pane{height:100%;overflow:auto;overscroll-behavior:contain;padding:0 16px 24px;scrollbar-gutter:stable}
+      .am-center .am-bar{display:flex;align-items:center;gap:8px;justify-content:space-between;margin:14px 0}
+      .am-center .am-bar label{display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-secondary)}
+      .am-center .am-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:10px 0;border-bottom:1px solid var(--dsw-alias-border-l2);margin-bottom:14px}
+      .am-center :is(button,input,select,textarea){box-sizing:border-box;min-width:0;max-width:100%;color:inherit;font:inherit}
+      .am-center button,.am-center :is(input:not([type=checkbox]),select,textarea){min-height:30px;padding:5px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-module-platform)}
+      .am-center textarea{resize:vertical;width:100%}
+      .am-center button,.am-center summary{cursor:pointer}
+      .am-center button{font:var(--dsw-font-xxs-12);line-height:1.4}
+      .am-center button:disabled{opacity:.5;cursor:default}
+      .am-center .am-tabs button{border:0;background:transparent;padding:6px 9px;color:var(--dsw-alias-label-secondary);font-size:13px}
+      .am-center button:enabled:hover,.am-center .am-tabs button[aria-pressed=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+      .am-center .am-tabs button[aria-pressed=true]{font-weight:600}
+      .am-center :focus-visible,.am-launch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+      .am-center small,.am-center .am-muted{font:var(--dsw-font-xxs-12);line-height:1.55;color:var(--dsw-alias-label-secondary)}
+      .am-center [role=alert]{color:var(--dsw-alias-state-error-primary);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+      .am-center fieldset{margin:0;min-width:0;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;padding:12px}
+      .am-center pre{white-space:pre-wrap;overflow-wrap:anywhere}
+      .am-center article+article{border-top:1px solid var(--dsw-alias-border-l2)}
+      .am-center .am-body{display:grid;gap:12px;min-width:0}
+      .am-center .am-body form{border:0;padding:0}
+      @media(pointer:coarse){.am-center button,.am-center select{min-height:36px}}
+    `;
+    function MemoryIcon({size=20}={}) {
+      return h('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.65,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},
+        h('path',{d:'M12 6a3.5 3.5 0 0 0-7 .4A4.5 4.5 0 0 0 3.8 14 4 4 0 0 0 6 19a3.4 3.4 0 0 0 6-2V6Zm0 0a3.5 3.5 0 0 1 7 .4 4.5 4.5 0 0 1 1.2 7.6 4 4 0 0 1-2.2 5 3.4 3.4 0 0 1-6-2M5 6.4C5 8 6 9 7.5 9M19 6.4C19 8 18 9 16.5 9M6 19c0-2 1-3.5 3-3.5M18 19c0-2-1-3.5-3-3.5'}));
+    }
+    function registerCenter(ctx,t) {
+      const sidebar=ctx.sidebarRight, kind='auto-memory-center', key='dsh-plugin-auto-memory';
+      const header='conversation.session.header.utilities', pane='sidebar.right.pane.tab';
+      function Launcher({sessionId}) {
+        function open(){
+          if(sidebar.mounted.getSnapshot()!==sessionId)return;
+          const tab=sidebar.tabsIn(sessionId).find(item=>item.kind===kind);
+          sidebar.openTab(kind,tab?{replaceTab:tab.id}:undefined);
+        }
+        return h(React.Fragment,null,h('style',null,`.am-launch{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}.am-launch:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.am-launch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary)}`),
+          h('button',{type:'button',className:'am-launch',title:t('centerTitle'),'aria-label':t('centerTitle'),onClick:open},h(MemoryIcon,{size:18})));
+      }
+      ctx.effect(()=>ctx.sidebarRightTabs.register({id:key,kind,keepMounted:true,title:()=>t('centerTitle'),guide:[{id:'memory',order:46,title:()=>t('centerTitle'),icon:MemoryIcon}]}));
+      ctx.effect(()=>ctx.slots.inject(header,()=>ctx.slots.register({name:header,id:key,order:-8,locale:id},Launcher)));
+      ctx.effect(()=>ctx.slots.inject(pane,()=>ctx.slots.register({name:pane,key,locale:id},({sessionId})=>h(MemoryCenter,{key:sessionId,sessionId,t}))));
+    }
+    function CenterSettings({current,t}) {
+      const sessionId=React.useSyncExternalStore(fn=>current.subscribe(fn),()=>current.getSnapshot().key);
+      return h('div',null,h('h3',null,t('centerTitle')),sessionId?h(MemoryCenter,{sessionId,key:sessionId,t,settings:true}):h('p',{className:'hint'},t('centerSession')));
+    }
+    function MemoryCenter({sessionId,t,settings=false}) {
+      const [page,setPage]=React.useState(settings?'policy':'library');
+      const [scope,setScope]=React.useState('project');
+      const [info,setInfo]=React.useState(null);
+      const [revision,setRevision]=React.useState(0);
+      const [failure,setFailure]=React.useState('');
+      const lang=t('centerLanguage')==='en'?'en':'zh', zh=lang==='zh';
+      const panels=settings?{policy:PolicyPanel,transfer:TransferPanel,evaluation:EvaluationPanel}:
+        {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel,workspaces:WorkspacesPanel};
+      const names=settings?(zh?['隐私与预算','备份与迁移','评测与试跑']:['Privacy & limits','Backups','Evaluation']):
+        (zh?['记忆库','召回','学习建议','工作区']:['Library','Recall','Suggestions','Workspace']);
+      const scopes=zh?{session:'会话',project:'项目',workspace:'工作区',system:'系统'}:{session:'Session',project:'Project',workspace:'Workspace',system:'System'};
+      const modes=zh?{standard:'标准',explicit:'显式维护',local:'仅本地',paused:'暂停'}:{standard:'Standard',explicit:'Explicit',local:'Local only',paused:'Paused'};
+      const dirty=React.useRef(false);
+      const [target,setTarget]=React.useState(null);
+      function navigate(fn){
+        if(dirty.current&&!window.confirm(zh?'有未保存的修改，确定放弃？':'Discard unsaved changes?'))return;
+        dirty.current=false;setTarget(null);fn();
+      }
+      const refresh=React.useCallback(()=>{setInfo(null);setScope('project');setRevision(n=>n+1);},[]);
+      const send=React.useCallback(async(feature,action,input,scope,signal)=>{
+        const fail=message=>Object.assign(new Error(message),{center:true});
+        const res=await fetch('/api/auto-memory/center',{method:'POST',mode:'same-origin',signal,cache:'no-store',redirect:'error',credentials:'same-origin',
+          headers:{'content-type':'application/json','x-auto-memory-center':'1'},body:JSON.stringify({sessionId,scope,feature,action,input})}).catch(()=>{throw fail(t('centerNetwork'));});
+        if(!res.ok){
+          const key=({401:'centerLogin',403:'centerDenied',404:'centerSession',409:'centerChanged',413:'centerLarge',503:'centerStorage'})[res.status];
+          throw fail(`${t(key??'centerError')} (HTTP ${res.status})`);
+        }
+        const data=await res.json().catch(()=>{throw fail(t('centerError'));});
+        if(data?.error)throw new Error(typeof data.error==='string'?data.error:t('centerError'));
+        if(feature==='policy'&&data.settings)setInfo(old=>old&&{...old,mode:data.override??data.settings.mode});
+        return data;
+      },[sessionId,t]);
+      const call=React.useCallback((action,input={})=>send(page,action,input,scope),[send,page,scope]);
+      React.useEffect(()=>{
+        const ctrl=new AbortController();setFailure('');
+        send('center','open',{},'project',ctrl.signal).then(v=>{if(!ctrl.signal.aborted)setInfo(v);},e=>{if(!ctrl.signal.aborted)setFailure(e.message||t('centerError'));});
+        return ()=>ctrl.abort();
+      },[revision,send,t]);
+      const fixed=['policy','reflection','workspaces'].includes(page);
+      return h('section',{className:settings?'am-center':'am-center am-pane','aria-label':t('centerTitle')},h('style',null,centerCss),
+        failure?h('p',{role:'alert'},failure,h('button',{type:'button',onClick:refresh},t('retry'))):!info?h('p',{role:'status'},t('centerLoading')):h(React.Fragment,null,
+          h('nav',{className:'am-tabs','aria-label':t('centerTitle')},Object.keys(panels).map((name,i)=>h('button',{key:name,type:'button','aria-pressed':name===page,onClick:()=>{if(page!==name)navigate(()=>{if(['policy','reflection','workspaces'].includes(name))setScope('project');setPage(name);});}},names[i]))),
+          h('div',{className:'am-bar'},fixed?h('small',null,page==='policy'?t('centerSessionPolicy'):scopes.project):h('label',null,zh?'范围':'Scope',h('select',{value:scope,onChange:e=>navigate(()=>setScope(e.target.value))},info.scopes.map(k=>h('option',{value:k,key:k},scopes[k])))),h('small',null,modes[info.mode])),
+          !settings&&h('p',{className:'am-muted'},t('centerHint')),
+          h('div',{className:'am-body'},h(panels[page],{key:`${page}:${scope}:${revision}`,call,scope,sessionId,lang,refresh,dirty,target,inspect:row=>navigate(()=>{setTarget(row);setPage('library');})}))));
+    }
+
+    // ui/library.js
+    function LibraryPanel({ call, lang, dirty, target }) {
+      const t = (zh, en) => lang === 'zh' ? zh : en;
+      const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('all');
+      const [result, setResult] = React.useState(null), [detail, setDetail] = React.useState(null);
+      const [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [notice, setNotice] = React.useState('');
+      const [draft, setDraft] = React.useState(null), [confirm, setConfirm] = React.useState(null);
+      const [until, setUntil] = React.useState('');
+      const pending = React.useRef(false), n = detail?.note;
+      const row = { display:'flex', flexWrap:'wrap', alignItems:'center', gap:8 };
+      const stack = { display:'grid', gap:10, minWidth:0, overflowWrap:'anywhere' };
+      const box = { ...stack, padding:'10px 0', borderBottom:'1px solid var(--dsw-alias-border-l2)' };
+      const button = (label, fn, disabled = false) => h('button', { type:'button', onClick:fn, disabled:busy || disabled }, label);
+      const date = value => value == null ? '' : new Date(value).toLocaleString();
+      const names = {
+        all:t('全部','All'), active:t('有效','Active'), locked:t('已锁定','Locked'), archived:t('已归档','Archived'), expired:t('待复核','Expired'),
+        original:t('用户原话','Original'), summary:t('模型摘要','Summary'), owner:t('用户编辑','Owner edit'), import:t('导入','Import'),
+        workspace:t('工作区派生','Workspace derivative'), dream:'Dream', user:t('用户','User'), assistant:t('助手','Assistant'), tool:t('工具','Tool'), file:t('文件','File'),
+      };
+      const badges = item => h('small', null, [item.kind === 'original' ? names.original : t('整理记忆','Curated'), 'v'+item.version,
+        t('重要性 ','Importance ')+item.importance, item.locked && names.locked, item.archived && names.archived,
+        item.expired && names.expired, item.validUntil && t('到期 ','Expires ')+date(item.validUntil), ...item.tags.map(s => '#'+s)].filter(Boolean).join(' · '));
+      async function run(fn) {
+        if (pending.current) return;
+        pending.current = true; setBusy(true); setError(''); setNotice('');
+        try { await fn(); } catch (e) { setError(e?.message || t('操作失败，请重试。','Request failed. Please retry.')); }
+        finally { pending.current = false; setBusy(false); }
+      }
+      async function list(page = 0, filter = status) {
+        const data = await call('list', { query, status:filter, page });
+        setResult(data); setDetail(null); setDraft(null); setConfirm(null);
+      }
+      async function open(id, page = 0) {
+        const d = await call('detail', { id, page });
+        setDetail(d); setDraft(null); setConfirm(null); setUntil('');
+      }
+      React.useEffect(()=>{dirty.current=!!draft||!!until;},[draft,until,dirty]);
+      React.useEffect(() => { run(async()=>{
+        await list();
+        if(target){
+          const d=await call('detail',{id:target.id});
+          if(d.note.version!==target.version)throw Error(t('记忆版本已变化，请重新核对。','Version changed. Please review again.'));
+          setDetail(d);
+        }
+      }); }, []);
+      function change(action, args = {}) {
+        run(async () => {
+          const data = await call(action, { ...args, id:n.id, version:n.version, stamp:n.stamp });
+          setNotice(t('已保存。','Saved.')); setConfirm(null); setDraft(null);
+          if (data.withdrawn) await list(result.page); else await open(data.id);
+        });
+      }
+      function pager(data, count, load) {
+        if (count <= data.pageSize) return null;
+        return h('div', { style:row }, button(t('上一页','Previous'), () => run(() => load(data.page-1)), data.page === 0),
+          `${data.page+1} / ${Math.ceil(count/data.pageSize)}`, button(t('下一页','Next'), () => run(() => load(data.page+1)), (data.page+1)*data.pageSize >= count));
+      }
+      function browse() {
+        return h('div', { style:stack }, h('form', { style:row, onSubmit:e => { e.preventDefault(); run(() => list()); } },
+          h('input', { type:'search', maxLength:256, placeholder:t('搜索正文、标签或 ID','Search text, tag or ID'), 'aria-label':t('搜索记忆','Search memories'),
+            value:query, onChange:e => setQuery(e.target.value), style:{ flex:'1 1 160px', minWidth:0 } }),
+          h('select', { value:status, disabled:busy, 'aria-label':t('状态','Status'), onChange:e => { const s = e.target.value; setStatus(s); run(() => list(0,s)); } },
+            ...['all','active','locked','archived','expired'].map(s => h('option', { key:s, value:s }, names[s]))),
+          h('button', { type:'submit', disabled:busy }, t('搜索','Search'))),
+          result && h('small', null, result.total ? t(`共 ${result.total} 条，按重要性和新近程度排列`,`${result.total} memories, by importance then recency`) : t('没有匹配的记忆。','No matching memories.')),
+          ...(result?.rows || []).map(item => h('div', { key:item.id, style:box }, h('div', null, item.text), badges(item),
+            h('div', { style:row }, button(t('查看来源与管理','Sources & controls'), () => run(() => open(item.id)))))),
+          result && pager(result,result.total,list));
+      }
+      function manage() {
+        const editable = !n.locked && !n.archived && !n.expired;
+        return h('div', { style:stack }, h('div', { style:row }, button(t('返回列表','Back'), () => run(() => list(result.page)),!!draft||!!until),
+          button(t('重新加载','Reload'), () => run(() => open(n.id)),!!draft||!!until)),
+          h('strong', null, n.text), badges(n), h('small', null, n.id, n.reviewedAt && ' · '+t('上次复核 ','Reviewed ')+date(n.reviewedAt)),
+          draft ? h('form', { style:stack, onSubmit:e => { e.preventDefault(); change('edit', { text:draft.text.trim(), tags:draft.tags.split(/[,，]/).map(s=>s.trim()).filter(Boolean) }); } },
+            h('small', null, t('另存为用户编辑版本；原文与来源留在历史，不作为此次编辑的引文。','Saves an owner edit. Original text and citations remain in history, not as evidence for this edit.')),
+            h('textarea', { rows:4, minLength:4, maxLength:480, required:true, 'aria-label':t('正文','Text'), value:draft.text, onChange:e=>setDraft({...draft,text:e.target.value}) }),
+            h('label', null, t('标签（逗号分隔）','Tags (comma-separated)'), h('input', { required:true, value:draft.tags, onChange:e=>setDraft({...draft,tags:e.target.value}) })),
+            h('div', { style:row }, h('button', { type:'submit',disabled:busy },t('保存新版本','Save version')), button(t('取消','Cancel'),()=>setDraft(null)))) :
+          confirm ? h('div', { style:stack }, confirm === 'withdraw' ? t('撤回后不能从此列表恢复，历史记录仍保留。确定撤回？','Withdraw from this list? History is retained, but this cannot be undone here.') :
+            t(`将 v${confirm} 内容作为新版本保存？`,`Save v${confirm} as a new version?`),
+            h('div', { style:row }, button(t('确认','Confirm'),()=>confirm === 'withdraw' ? change('withdraw',{confirm:true}) : change('revert',{toVersion:confirm})),button(t('取消','Cancel'),()=>setConfirm(null)))) :
+          h('div', { style:stack }, h('div', { style:row },
+            button(n.locked ? t('解锁','Unlock') : t('锁定','Lock'),()=>change('lock',{locked:!n.locked})),
+            button(t('编辑','Edit'),()=>setDraft({text:n.text,tags:n.tags.join(', ')}),!editable),
+            button(n.archived ? t('恢复','Restore') : t('归档','Archive'),()=>change(n.archived?'restore':'archive'),n.locked),
+            button(t('撤回','Withdraw'),()=>setConfirm('withdraw'),n.locked),
+            h('label', null, t('重要性 ','Importance '),h('select',{disabled:busy||n.locked,value:n.importance,onChange:e=>change('importance',{importance:Number(e.target.value)})},
+              ...[0,1,2,3,4,5].map(i=>h('option',{key:i,value:i},i))))),
+            h('small', null, t('锁定阻止改写和淘汰；归档或到期后停止召回。复核后可延长或清除有效期。','Lock to prevent changes and eviction. Archived or expired items are excluded from recall. Review to extend or clear expiry.')),
+            !n.locked && h('div',{style:row},h('label',null,t('有效至（本地时间）','Valid until (local time)'), h('input',{type:'datetime-local',value:until,onChange:e=>setUntil(e.target.value)})),
+              button(t('确认有效期','Set expiry'),()=>change('review',{validUntil:new Date(until).getTime()}),!until || !(new Date(until).getTime()>Date.now())),
+              n.validUntil && button(t('复核为长期有效','Confirm no expiry'),()=>change('review',{validUntil:null})))),
+          h('strong',null,t('来源与版本','Sources & versions')),
+          ...detail.versions.map(v=>h('div',{key:v.version,style:box},h('small',null,['v'+v.version,names[v.author],date(v.recordedAt)].filter(Boolean).join(' · ')),
+            v.hidden ? t('该版本未通过安全检查。','Version hidden by safety check.') : h('div',{style:stack},v.text,h('small',null,v.tags.join(' · ')),
+              ...v.sources.map((s,i)=>h('div',{key:i},h('small',null,`${names[s.kind]} · ${s.origin} #${s.seq}`),h('div',null,'“'+s.quote+'”'))),
+              editable && v.version<n.version && !draft && !confirm && h('div',{style:row},button(t('还原此版本','Restore version'),()=>setConfirm(v.version)))))),
+          !draft && !confirm && pager(detail,n.version,p=>open(n.id,p)));
+      }
+      return h('section', { style:stack, 'aria-busy':busy }, error && h('div',{role:'alert'},error),
+        h('div',{role:'status'},busy ? t('处理中…','Working…') : notice), n ? manage() : browse());
+    }
+
+    // ui/workspaces.js
+    function WorkspacesPanel({ call, lang, refresh }) {
+      const t = (zh, en) => lang === 'zh' ? zh : en;
+      const [data, setData] = React.useState(null);
+      const [name, setName] = React.useState('');
+      const [choice, setChoice] = React.useState('');
+      const [items, setItems] = React.useState(null);
+      const [pending, setPending] = React.useState('');
+      const [status, setStatus] = React.useState('');
+      const [error, setError] = React.useState('');
+      const [busy, setBusy] = React.useState(true);
+      const mounted = React.useRef(false);
+      React.useEffect(() => {
+        mounted.current = true;
+        let active = true;
+        call('overview').then(result => { if (active) setData(result); })
+          .catch(e => { if (active) setError(e.message); })
+          .finally(() => { if (active) setBusy(false); });
+        return () => { mounted.current = false; active = false; };
+      }, []);
+      async function run(action, input) {
+        if (busy) return;
+        setBusy(true); setError(''); setStatus(''); setPending('');
+        try {
+          const result = await call(action, input);
+          if (!mounted.current) return;
+          if (action === 'create') {
+            setData(await call('overview'));
+            setChoice(result.id); setName(''); setItems(null);
+            setStatus(t('已创建，尚未关联。', 'Created. Not linked yet.'));
+          } else if (action === 'suggest') setItems(result.suggestions);
+          else if (action === 'promote') {
+            setItems(items.filter(item => item.id !== input.id));
+            setStatus(t('已复制到工作区，项目原条目保留。', 'Copied to the workspace. Project originals retained.'));
+          } else refresh();
+        } catch (e) { setError(e.message); }
+        finally { setBusy(false); }
+      }
+      const row = { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' };
+      const button = (text, onClick, disabled = false) => h('button', { type: 'button', disabled: busy || disabled, onClick }, text);
+      const active = data?.spaces.find(w => w.id === data.link?.workspace);
+      return h('section', { style: { display: 'grid', gap: 12, minWidth: 0, overflowWrap: 'anywhere' } },
+        error && h('div', { role: 'alert' }, error, ' ', button(t('刷新', 'Reload'), refresh)),
+        h('div', { role: 'status' }, busy ? t('处理中…', 'Working…') : status),
+        data && h(React.Fragment, null,
+          h('strong', null, t('当前项目', 'Current project'), ' · ', data.project, active ? ` → ${active.name} (${active.members})` : ''),
+          h('small', null, t('以会话启动目录为准。每个 worktree 单独关联，不读取父目录。关联后可召回共享约定，并可比较成员项目的偏好。',
+            'Uses this session’s starting directory. Link each worktree separately; no parent directories are read. Linking enables shared recall and preference comparisons.')),
+          h('div', { style: row },
+            h('input', { value: name, maxLength: 64, style: { minWidth: 0, maxWidth: '100%' }, placeholder: t('新工作区名称', 'New workspace name'),
+              'aria-label': t('新工作区名称', 'New workspace name'), disabled: busy, onChange: e => setName(e.target.value) }),
+            button(t('创建工作区', 'Create workspace'), () => run('create', { name }), !name.trim())),
+          data.link && h('small', null, t('解除关联会停止共享召回，不删除工作区约定。', 'Unlinking stops shared recall without deleting workspace conventions.')),
+          data.link ? h('div', { style: row },
+            button(t('解除当前项目关联', 'Unlink current project'), () => run('unlink', { revision: data.link.revision })),
+            button(t('比较共性偏好', 'Compare preferences'), () => run('suggest', { revision: data.link.revision }), !active)) :
+            h('div', { style: row },
+              h('select', { value: choice, style: { maxWidth: '100%' }, disabled: busy, 'aria-label': t('选择工作区', 'Select workspace'), onChange: e => setChoice(e.target.value) },
+                h('option', { value: '' }, t('选择工作区', 'Select workspace')),
+                data.spaces.map(w => h('option', { key: w.id, value: w.id }, `${w.name} (${w.members})`))),
+              button(t('关联当前项目', 'Link current project'), () => run('link', { id: choice }), !choice)),
+          items && !items.length && h('small', null, t('没有可提升的共性偏好。', 'No shared preferences to promote.')),
+          items?.map(item => h('div', { key: item.id },
+            h('strong', null, item.text),
+            h('details', null, h('summary', null, `${item.evidence.length} ${t('个项目的证据', 'projects · evidence')}`),
+              item.evidence.map(ref => h('p', { key: ref.project }, `${ref.project} · ${ref.id} v${ref.version} — ${ref.text}`))),
+            pending === item.id ? h('div', { style: row },
+              h('span', null, t(`复制到「${active.name}」，所有关联项目均可召回。保留原条目，不继承到期时间。`, `Copy into “${active.name}” for recall by all linked projects. Originals stay; expiry dates do not carry over.`)),
+              button(t('确认提升', 'Confirm promotion'), () => run('promote', { id: item.id, confirm: true })),
+              button(t('取消', 'Cancel'), () => setPending(''))) : button(t('提升为工作区约定…', 'Promote to workspace…'), () => setPending(item.id)))),
+          h('strong', null, `${t('项目知识画像', 'Project knowledge profile')} · ${data.profile.total}`),
+          h('small', null, t('仅统计当前项目可用的安全记忆。按标签展示前 12 个主题，各列最多 3 条证据。',
+            'Visible, safe memories from this project only. Top 12 tags with up to 3 evidence items each.')),
+          data.profile.topics.map(topic => h('details', { key: topic.tag }, h('summary', null, `${topic.tag} (${topic.count})`),
+            topic.evidence.map(ref => h('p', { key: ref.id }, `${ref.id} v${ref.version} — ${ref.text}`))))));
+    }
+
+    // ui/policy.js
+    function PolicyPanel({ call, lang, dirty }) {
+      const t = (zh, en) => lang === 'zh' ? zh : en;
+      const [data, setData] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const [saved, setSaved] = React.useState(false);
+      const pending = React.useRef(false);
+      async function request(action, input) {
+        if (pending.current) return;
+        pending.current = true;
+        setBusy(true); setSaved(false); setError('');
+        try {
+          setData(await call(action, input));
+          dirty.current=false;
+          setSaved(action === 'save');
+        } catch (e) {
+          setError(lang === 'zh' && e?.message ? e.message : t('操作失败，请重试。', 'Request failed. Check settings or reload to get the latest revision.'));
+        } finally { pending.current = false; setBusy(false); }
+      }
+      React.useEffect(() => { void request('get'); }, []);
+      const reload = h('button', { type: 'button', disabled: busy, onClick: () => request('get') }, t('重新加载并放弃修改', 'Reload and discard edits'));
+      const alert = error && h('p', { role: 'alert' }, error);
+      if (!data) return h('div', null, alert, error ? reload : t('读取中…', 'Loading…'));
+      const s = data.settings;
+      const route = s.models.maintain ?? { provider: '', model: '' };
+      const modes = {
+        standard: t('标准', 'Standard'), explicit: t('显式维护', 'Explicit maintenance'),
+        local: t('仅本地', 'Local only'), paused: t('暂停', 'Paused'),
+      };
+      const names = {
+        total: t('合计', 'Total'), intent: t('意图', 'Intent'), recall: t('召回', 'Recall'),
+        maintain: t('维护', 'Maintenance'), dream: 'Dream', reflection: t('反思', 'Reflection'),
+      };
+      const layout = { display: 'grid', gap: 8, minWidth: 0 };
+      const columns = { ...layout, gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,12em),1fr))' };
+      function change(patch, override = data.override) {
+        dirty.current=true;setSaved(false); setError('');
+        setData({ ...data, settings: { ...s, ...patch }, override });
+      }
+      function select(label, value, update, inherit) {
+        return h('label', { style: layout }, label, h('select', { value: value ?? '', onChange: e => update(e.target.value || null) },
+          inherit && h('option', { value: '' }, t('跟随默认', 'Inherit')),
+          Object.entries(modes).map(([key, text]) => h('option', { key, value: key }, text))));
+      }
+      function submit(e) {
+        e.preventDefault();
+        const provider = route.provider.trim(), model = route.model.trim();
+        if (!!provider !== !!model) { setError(t('请同时填写或清空提供方与模型。', 'Enter both provider and model, or clear both.')); return; }
+        const settings = { ...s, models: { maintain: provider ? { provider, model } : null } };
+        void request('save', { revision: data.revision, override: data.override, settings });
+      }
+      return h('form', { onSubmit: submit, style: layout },
+        h('fieldset', { disabled: busy, style: layout },
+          h('legend', null, t('隐私模式', 'Privacy mode')),
+          h('div', null, t('本页不受上方范围影响。更改配置默认值不会清除其他会话的覆盖设置，即使默认改为暂停。', 'The scope above does not apply here. Changing the profile default, even to Paused, preserves overrides in other sessions.')),
+          h('div', { style: columns }, select(t('配置默认', 'Profile default'), s.mode, mode => change({ mode })),
+            select(t('本会话覆盖', 'This session'), data.override, value => change({}, value), true)),
+          h('strong', null, t('保存后本会话：', 'After saving: ') + modes[data.override ?? s.mode]),
+          h('div', null, t('标准沿用原设置。显式维护只响应行首 @memory，普通输入仍可由 JEV 自动召回。', 'Standard keeps existing behavior. Explicit requires @memory at the start of a line for maintenance; automatic JEV recall remains available.')),
+          h('div', null, t('仅本地允许本地查询和会话恢复，不做普通自动召回或调用记忆模型。暂停还会停用查询工具和自动处理。配置默认设为这两种模式时也停用 Dream 和反思。', 'Local allows local lookup and session restore, without ordinary automatic recall or memory model calls. Paused also disables query tools and automatic processing. Either as profile default stops Dream and reflection.'))),
+        h('fieldset', { disabled: busy, style: layout },
+          h('legend', null, t('每日逻辑操作限额', 'Daily operation limits') + ' · ' + data.day + ' UTC'),
+          h('div', null, t('括号为已预留次数。留空不限，0 禁止；合计和分类同时生效。失败不退回，不代表实际请求数或费用。', 'Reserved counts in parentheses. Blank = unlimited, 0 = disabled. Both total and category limits apply. Failures still count. Not actual requests or charges.')),
+          h('div', { style: columns }, Object.entries(names).map(([key, label]) =>
+            h('label', { key, style: layout }, `${label} (${key === 'total' ? data.total : data.counts[key]})`,
+              h('input', { type: 'number', min: 0, max: Number.MAX_SAFE_INTEGER, step: 1, value: s.limits[key] ?? '', placeholder: t('不限', 'Unlimited'),
+                onChange: e => change({ limits: { ...s.limits, [key]: e.target.value === '' ? null : Number(e.target.value) } }) }))))),
+        h('fieldset', { disabled: busy, style: layout },
+          h('legend', null, t('维护模型与 Dream', 'Maintenance model and Dream')),
+          h('div', null, t('仅填已配置的模型标识，不要填密钥。两项留空跟随会话。Dream 在其会话中切换模型，JEV 沿用原设置。', 'Use configured IDs only, never keys. Leave both blank to follow the session. Switch Dream models in the Dream session. JEV keeps its own settings.')),
+          h('div', { style: columns }, ['provider', 'model'].map(key => h('label', { key, style: layout }, key === 'provider' ? t('提供方 ID', 'Provider ID') : t('模型 ID', 'Model ID'),
+            h('input', { value: route[key], maxLength: 160, autoComplete: 'off', onChange: e => change({ models: { maintain: { ...route, [key]: e.target.value } } }) })))),
+          h('label', { style: layout }, t('每次 Dream 最多提交的操作数（1–12）', 'Operations per Dream submission (1–12)'),
+            h('input', { type: 'number', min: 1, max: 12, required: true, value: s.dreamBudget, onChange: e => change({ dreamBudget: e.target.value === '' ? '' : Number(e.target.value) }) })),
+          h('label', null, h('input', { type: 'checkbox', checked: s.adaptive, onChange: e => change({ adaptive: e.target.checked }) }),
+            t(' 自适应触发：自动 Dream 暂缓零星改动，变化达活跃条目的 10%（最多 10 条）或距上次整理满 7 天后放行。原有触发条件仍须满足。', ' Adaptive scheduling: defer minor edits until 10% of active notes change (up to 10 changes) or 7 days since the last Dream. Existing checks still apply.'))),
+        alert, saved && h('div', { role: 'status' }, t('策略已保存。', 'Policy saved.')),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+          h('button', { type: 'submit', disabled: busy }, busy ? t('处理中…', 'Working…') : t('保存策略', 'Save policy')), reload));
+    }
+
+    // ui/reflection.js
+    function ReflectionPanel({call,scope,lang}) {
+      const t=(zh,en)=>lang==='zh'?zh:en;
+      const [data,setData]=React.useState(null), [busy,setBusy]=React.useState(false);
+      const [error,setError]=React.useState(''), [notice,setNotice]=React.useState('');
+      const [clearing,setClearing]=React.useState(false);
+      const lock=React.useRef(false);
+      const status={
+        saved:t('已保存到项目记忆。','Saved to project memory.'),duplicate:t('项目记忆中已有相同内容。','Already in project memory.'),
+        rejected:t('已拒绝，14 天内不再建议相同内容。','Dismissed. Identical suggestions suppressed for 14 days.'),
+        empty:t('暂无新的跨会话信号。','No new cross-session evidence.'),busy:t('正在复核，请稍后刷新。','Review in progress. Refresh shortly.'),
+        limited:t('复核额度不足，未发送。','Review budget unavailable. Nothing sent.'),blocked:t('当前策略或归档状态不允许复核。','Review blocked by policy or archive status.'),
+        cancelled:t('复核已取消。','Review cancelled.'),disabled:t('项目未开启。','Disabled for this project.'),
+        failed:t('复核失败。已发送的批次不会自动重试。','Review failed. Sent batches will not be retried automatically.')
+      };
+      async function run(action,input={}) {
+        if(lock.current)return;
+        setClearing(false);lock.current=true;setBusy(true);setError('');setNotice('');
+        try {
+          if(action!=='list') {
+            const result=await call(action,{...input,revision:data.revision});
+            if(result.status==='failed')setError(status.failed);
+            else if(result.status==='reviewed')setNotice(t(`新增 ${result.added} 条建议。`,`${result.added} new suggestions.`));
+            else setNotice(status[result.status]||'');
+          }
+          setData(await call('list'));
+        } catch(e){setError(e.message||t('操作失败，请刷新。','Action failed. Refresh to retry.'));}
+        finally {lock.current=false;setBusy(false);}
+      }
+      React.useEffect(()=>{if(scope==='project')void run('list');},[scope]);
+      if(scope!=='project')return h('p',null,t('请选择项目范围以管理跨会话发现。','Select Project to manage cross-session discovery.'));
+      const button=(label,action,input)=>h('button',{type:'button',disabled:busy,onClick:()=>run(action,input)},label);
+      const row={display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'};
+      const enabled=data?.since!=null;
+      const categories={preference:t('重复偏好','Repeated preference'),correction:t('明确纠正','Correction'),experience:t('用户报告验证的经验','User-reported successful practice')};
+      return h('section',{'aria-busy':busy,style:{overflowWrap:'anywhere'}},
+        h('p',null,t('仅采集开启后通过隐私检查的本项目用户短消息，最多保留 96 条、14 天。复核会把不同会话的原文发给 JEV，可能产生费用。不读取旧会话；逐条确认才写入。',
+          'Only new, privacy-screened short user messages from this project are collected (up to 96 for 14 days). Review sends original text across sessions to JEV and may incur costs. No history scanning. Only approved items are saved.')),
+        h('div',{style:row},data&&(!enabled?button(t('允许本项目采集并发送给 JEV 复核','Allow collection and JEV review for this project'),'configure',{enabled:true}):
+            clearing?h('div',{style:row},t('清空项目的未确认信号、建议和拒绝记录，保留已保存记忆。','Clear pending evidence, suggestions and dismissals for this project. Saved memories remain.'),
+              button(t('确认关闭并清空','Confirm and clear'),'configure',{enabled:false}),h('button',{type:'button',onClick:()=>setClearing(false)},t('取消','Cancel'))):
+            h('button',{type:'button',disabled:busy,onClick:()=>setClearing(true)},t('关闭并清空…','Disable and clear…'))),
+          enabled&&button(t('复核新信号','Review new evidence'),'review'),button(t('刷新','Refresh'),'list')),
+        h('p',{role:'status'},busy?t('处理中…','Working…'):notice),error&&h('p',{role:'alert'},error),
+        enabled&&h('p',null,t(`已采集 ${data.count} 条 · 待确认 ${data.items.length} 条。确认只新增，不替换旧记忆。`,`${data.count} collected · ${data.items.length} pending. Approval adds a note without replacing existing ones.`)),
+        enabled&&data.items.map(item=>h('article',{key:item.token,style:{marginBlock:14}},
+          h('strong',null,categories[item.kind]),
+          h('p',{style:{whiteSpace:'pre-wrap'}},item.text),
+          h('details',null,h('summary',null,t('另一会话的原文依据','Earlier evidence from another session')),h('p',{style:{whiteSpace:'pre-wrap'}},item.earlier)),
+          h('div',{style:row},button(t('确认写入项目','Save to project'),'accept',{token:item.token}),button(t('拒绝','Dismiss'),'reject',{token:item.token})))));
+    }
+
+    // ui/feedback.js
+    function FeedbackPanel({call, scope, lang, inspect}) {
+      const t = (zh, en) => lang === 'zh' ? zh : en;
+      const [data, setData] = React.useState(null);
+      const [error, setError] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      const pending = React.useRef(false);
+      const labels = {correct:t('正确','Correct'), irrelevant:t('不相关','Irrelevant'), outdated:t('已过时','Outdated'), correction:t('需纠正','Needs correction')};
+      const scopeName = {project:t('项目','Project'), session:t('会话','Session'), system:t('跨项目','System'), workspace:t('工作区','Workspace')}[scope];
+      async function run(action, input = {}) {
+        if (pending.current) return;
+        pending.current = true;
+        setBusy(true);
+        setError('');
+        try { setData(await call(action, input)); }
+        catch { setData(null); setError(t('操作失败或记录已失效，请刷新。','Request failed or record expired. Please refresh.')); }
+        finally { pending.current = false; setBusy(false); }
+      }
+      React.useEffect(() => { run('list'); }, []);
+      const line = {display:'flex', flexWrap:'wrap', gap:6, alignItems:'center'};
+      const button = (label, onClick, props = {}) => h('button', {type:'button', disabled:busy, onClick, ...props}, label);
+      function card(row) {
+        const reason = row.hit ? t('已注入','Injected') : row.p < 0.6 ? t('低于相关性门槛','Below relevance threshold') : t('达标，未入选','Eligible, not selected');
+        const score = row.p == null ? t('未评分','Unscored') : `JEV ${row.p}`;
+        const source = row.kind === 'curated' ? t('整理记忆','Curated') : t('用户原话','Original');
+        return h('article', {key:row.ref, style:{paddingBlock:10, overflowWrap:'anywhere'}},
+          h('strong', null, [scopeName, source, reason, score].join(' · ')),
+          h('div', {style:{whiteSpace:'pre-wrap', marginBlock:4}}, row.text),
+          h('small', null, t(`该版本在此范围内：候选 ${row.stats.candidates} 次，注入 ${row.stats.hits} 次`, `This version in this scope: ${row.stats.candidates} candidates, ${row.stats.hits} injections`)),
+          h('div', {style:line}, Object.entries(labels).map(([vote, label]) => {
+            const selected = row.vote === vote;
+            return button(`${selected ? '✓ ' : ''}${label} (${row.stats[vote]})`,
+              () => run('vote', {turn:data.turn, ref:row.ref, vote:selected ? null : vote}), {key:vote, 'aria-pressed':selected});
+          })),
+          row.vote === 'correction' && button(t('在记忆库查看来源并纠正','Review and edit in library'),()=>inspect({id:row.id,version:row.version})));
+      }
+      const hits = data?.rows.filter(r => r.hit) ?? [];
+      const other = data?.rows.filter(r => !r.hit) ?? [];
+      return h('section', {'aria-busy':busy},
+        h('div', {style:line},
+          data?.turns.length > 0 && h('select', {value:data.turn, 'aria-label':t('当前会话的召回轮次','Recall round in this session'), style:{maxWidth:'100%'}, disabled:busy,
+            onChange:e => run('list', {turn:e.target.value})}, data.turns.map(({turn, at}, i) =>
+              h('option', {key:turn, value:turn}, `${i === 0 ? t('最近','Latest') : t(`前 ${i} 轮`,`${i} rounds ago`)} · ${new Date(at).toLocaleString()}`))),
+          button(t('刷新','Refresh'), () => run('list')),
+          busy && h('span', {role:'status'}, t('处理中…','Working…'))),
+        error && h('p', {role:'alert'}, error),
+        data && !data.rows.length && h('p', null, t('当前会话在此范围没有可显示的召回记录。','No visible recall records for this session and scope.')),
+        data?.rows.length > 0 && h(React.Fragment, null,
+          h('p', null, t('JEV 评估记忆是否有助于回答本轮问题。相关性分数 ≥ 0.6 后，按分数排序，再受条数和字节预算限制。','JEV scores how useful each memory is for the request. Scores ≥ 0.6 qualify; ranking, count and byte limits determine selection.')),
+          h('small', null, t('仅显示仍可见的版本。每轮每条可选一项，再点取消。反馈不会修改记忆。','Only visible versions are shown. Select one rating per entry per round; click again to clear. Ratings never edit memory.')),
+          h('h4', null, t(`已注入 (${hits.length})`, `Injected (${hits.length})`)), hits.map(card),
+          other.length > 0 && h('details', {key:data.turn}, h('summary', null, t(`未入选候选 (${other.length})`,`Other candidates (${other.length})`)), other.map(card))));
+    }
+
+    // ui/transfer.js
+    function TransferPanel({ call, scope, lang, dirty }) {
+      const t = (zh, en) => lang === 'zh' ? zh : en;
+      const [plan, setPlan] = React.useState(null), [selected, select] = React.useState([]);
+      const [busy, setBusy] = React.useState(false), pending = React.useRef(false);
+      const [error, setError] = React.useState(''), [status, setStatus] = React.useState('');
+      const [download, setDownload] = React.useState(null);
+      React.useEffect(()=>{dirty.current=!!plan;},[plan,dirty]);
+      const stack = { display: 'grid', gap: 8, minWidth: 0, gridTemplateColumns: 'minmax(0,1fr)', overflowWrap: 'anywhere' };
+      const row = { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' };
+      const button = (label, onClick, disabled) => h('button', { type: 'button', disabled: busy || disabled, onClick }, label);
+      React.useEffect(() => () => { if (download) URL.revokeObjectURL(download); }, [download]);
+      const mounted = React.useRef(true);
+      React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+      async function run(fn) {
+        if (pending.current) return;
+        pending.current = true; setBusy(true); setStatus(''); setError('');
+        try { await fn(); }
+        catch (e) {
+          const messages = {
+            '备份格式、范围、内容或校验和无效。': 'Invalid format, scope, content or checksum.',
+            '预览无效或已过期，请重新预览。': 'Preview expired or data changed. Preview again.',
+          };
+          setError(e?.center ? e.message : Object.hasOwn(messages, e?.message) ? t(e.message, messages[e.message]) : t('操作失败，请重新预览或刷新。', 'Action failed. Preview again or refresh.'));
+        }
+        finally { pending.current = false; setBusy(false); }
+      }
+      function preview(file) {
+        run(async () => {
+          setPlan(null); setDownload(null); select([]);
+          if (file && file.size > 1536 * 1024) { setError(t('文件超过 1.5 MiB。', 'File exceeds 1.5 MiB.')); return; }
+          const input = file ? { file: await file.text() } : {};
+          if (!mounted.current) return;
+          const result = await call(file ? 'previewImport' : 'previewExport', input);
+          setPlan({ ...result, input });
+        });
+      }
+      const importing = !!plan?.input.file;
+      function commit() {
+        run(async () => {
+          setPlan(null);
+          const result = await call(importing ? 'import' : 'export', { ...plan.input, token: plan.token, selected, confirm: true });
+          if (!mounted.current) return;
+          if (importing) setStatus(t(`已新增 ${result.imported} 条记忆。`, `Added ${result.imported} memories.`));
+          else setDownload(URL.createObjectURL(new Blob([JSON.stringify(result.backup)], { type: 'application/json' })));
+        });
+      }
+      const over = importing && selected.length > plan.room;
+      const notice = h('div', { role: error ? 'alert' : 'status' }, error || (busy ? t('正在处理…', 'Working…') : status));
+      return h('div', { style: stack },
+        h('strong', null, t('备份与迁移', 'Backup and migration')),
+        t('仅备份当前范围内有效且未设到期日的正文和标签，明文文件请妥善保管。项目迁移：从原项目导出，再在目标项目选择“项目”范围导入。',
+          'Only active, non-expiring text and tags in this scope are eligible. Protect the plaintext file. To migrate a project, export here and import under Project in the destination.'),
+        h('div', { style: row }, button(t('预览导出', 'Preview export'), () => preview()),
+          h('label', { style: stack }, t('选择 JSON 校验并预览导入', 'Choose JSON to verify and preview import'),
+            h('input', { type: 'file', accept: '.json,application/json', disabled: busy, style: { maxWidth: '100%' }, onChange: e => {
+              const file = e.target.files?.[0]; e.target.value = ''; if (file) preview(file);
+            } }))),
+        download && h('div', { style: row }, h('a', { href: download, download: `auto-memory-${scope}.json` }, t('下载明文备份', 'Download plaintext backup')),
+          button(t('关闭下载', 'Close download'), () => setDownload(null))),
+        plan && h('section', { style: stack },
+          h('strong', null, importing ? t('校验通过 · 导入预览', 'Checksum verified · Import preview') : t('导出预览', 'Export preview')),
+          importing ? t(`校验和不证明来源。仅从可信文件新增，不恢复证据、锁定或历史。已跳过重复或撤回 ${plan.skipped} 条，可新增 ${plan.room} 条。`,
+            `A checksum does not prove origin. Only add trusted content. Evidence, locks and history are not restored. Duplicates or retired: ${plan.skipped}. Free slots: ${plan.room}.`) :
+            t(`已跳过 ${plan.skipped} 条。筛查可能遗漏隐私，下载前请逐条核对。`, `Skipped ${plan.skipped}. Screening may miss private data. Check each item before downloading.`),
+          h('div', { style: row }, `${selected.length} / ${plan.notes.length}`,
+            button(t('全选', 'Select all'), () => select(plan.notes.map((_, i) => i))), button(t('清空选择', 'Select none'), () => select([]))),
+          h('div', { style: { ...stack, maxHeight: '36vh', overflowY: 'auto' } }, plan.notes.map((n, i) =>
+            h('label', { key: i, style: { whiteSpace: 'pre-wrap' } }, h('input', { type: 'checkbox', checked: selected.includes(i), disabled: busy,
+              onChange: e => select(e.target.checked ? [...selected, i] : selected.filter(j => j !== i)) }), ' ', n.text, ' · ', n.tags.join(', ')))),
+          over && t('超过剩余容量，请减少选择。', 'Not enough space. Select fewer memories.'),
+          h('div', { style: row }, button(importing ? t('确认新增所选记忆', 'Confirm and add selected memories') : t('生成所选备份', 'Prepare selected backup'), commit, !selected.length || over),
+            button(t('取消', 'Cancel'), () => setPlan(null)))),
+        notice);
+    }
+
+    // ui/evaluation.js
+    function EvaluationPanel({ call, lang }) {
+      const t = (zh, en) => lang === 'zh' ? zh : en;
+      const [busy, setBusy] = React.useState('');
+      const [error, setError] = React.useState(false);
+      const [report, setReport] = React.useState(null);
+      const [preview, setPreview] = React.useState(null);
+      const inFlight = React.useRef(false);
+      async function run(action) {
+        if (inFlight.current) return;
+        inFlight.current = true;
+        setBusy(action); setError(false);
+        if (action === 'compare') setReport(null); else setPreview(null);
+        try {
+          const data = await call(action);
+          if (action === 'compare') setReport(data); else setPreview({ ...data, demo:action === 'demo' });
+        } catch { setError(true); }
+        finally { inFlight.current = false; setBusy(''); }
+      }
+      const button = (action, label) => h('button', { type:'button', disabled:!!busy, onClick:() => run(action) },
+        busy === action ? t('试跑中…','Running…') : label);
+      const names = { write:t('写入校验','Write checks'), scope:t('作用域','Scope'), privacy:t('本地隐私拦截','Local privacy'),
+        recall:t('候选全命中','Full shortlist hits'), dream:t('Dream 保护','Dream safeguards') };
+      const metrics = { precision:t('精确率','Precision'), recall:t('召回率','Recall'), reciprocalRank:t('平均倒数排名','MRR') };
+      const percent = n => (100 * n).toFixed(2) + '%';
+      return h('div', { style:{ overflowWrap:'anywhere' } },
+        h('p', null, t('仅在本地计算，不写入、不外发、不调用模型。','Local only. No writes, outbound requests or model calls.')),
+        error && h('p', { role:'alert' }, t('试跑失败，请重试。','Run failed. Please try again.')),
+        h('h4', null, t('Dream 去重试跑','Dream duplicate preview')),
+        h('p', null, t('在所选范围的隔离快照中，模拟移除正文和标签完全重复的后续条目。仅显示快照序号，不代表实际 Dream 决策。',
+          'Simulate retiring later copies with identical text and tags in an isolated snapshot of this scope. Numbers are snapshot positions, not actual Dream decisions.')),
+        h('div', { style:{ display:'flex', flexWrap:'wrap', gap:8 } }, button('dryRun', t('试跑当前范围','Preview this scope')), button('demo', t('试跑示例','Try sample'))),
+        preview && h('div', { role:'status' },
+          h('p', null, preview.demo ? t('合成示例','Synthetic sample') : t('当前范围','Current scope'), `: ${preview.before} → ${preview.after} · `,
+            t(`保护 ${preview.skipped.protected}，不安全 ${preview.skipped.unsafe}，已拒绝 ${preview.skipped.suppressed}，未通过 ${preview.skipped.rejected}，超出批次 ${preview.remaining}`,
+              `Protected ${preview.skipped.protected}, unsafe ${preview.skipped.unsafe}, declined ${preview.skipped.suppressed}, invalid ${preview.skipped.rejected}, beyond batch ${preview.remaining}`)),
+          preview.changes.length ? h('ul', null, preview.changes.map(c => h('li', { key:c.retire },
+            t(`模拟移除 #${c.retire}，保留 #${c.keep}`, `Would retire #${c.retire}, keep #${c.keep}`)))) : h('p', null, t('本批没有可模拟移除的重复项。','No eligible duplicates in this batch.'))),
+        h('h4', null, t('离线质量评测','Offline quality checks')),
+        h('p', null, t('使用合成标注集，比较最近 60 条与当前候选策略；其他校验共用当前规则。指标不代表模型排序或实际写入质量。',
+          'Compare the newest 60 with the current shortlist on synthetic labels. Other checks share current rules. This does not measure model ranking or actual writes.')),
+        button('compare', t('运行离线评测','Run offline checks')),
+        report && h('div', { role:'status' },
+          h('p', null, `${report.baseline.policy} → ${report.current.policy}`),
+          h('ul', null, Object.entries(report.current.groups).map(([key, group]) => {
+            const failures = group.rows.filter(row => !row.pass).map(row => row.id);
+            return h('li', { key }, `${names[key]}: ${report.baseline.groups[key].passed}/${group.total} → ${group.passed}/${group.total}`,
+              failures.length ? ` · ${t('失败','Failed')}: ${failures.join(', ')}` : null);
+          })),
+          h('ul', null, Object.entries(metrics).map(([key, label]) => h('li', { key },
+            `${label}@60: ${percent(report.baseline.groups.recall[key])} → ${percent(report.current.groups.recall[key])}`)))));
+    }
+    // END memory center
+    function Page({ t, call, open, current }) {
       const [initial, setInitial] = useState(null), [error, setError] = useState(''), [attempt, setAttempt] = useState(0);
       useEffect(() => {
         const c = new AbortController();
@@ -458,13 +1058,14 @@ window.__ModuleLoader__.load({
         return snapshot;
       }
       return h('section', { className: 'dsh-memory-settings', 'aria-label': t('title') }, h('style', null, css),
+        current && h(CenterSettings,{key:'CENTER',current,t}),
         initial && (initial.storage?.ready === false ? h('p', { role: 'alert' }, t(initial.storage.code)) :
           h('p', { role: 'status' }, t(initial.storage?.ready === true ? 'storageReady' : 'storageUnknown'))), h('p', null, t('intro')),
         initial ? [h(TagSettings, { key: 'TAG', initial: initial.TAG, t, call: callStage }), h(JevSettings, { key: 'JEV', initial: initial.JEV, t, call: callStage }), h(DreamSettings, { key: 'DREAM', t, call: dreamCall, open })] : error ? h('div', null,
           h('p', { role: 'alert' }, t(error)), h('button', { type: 'button', onClick: () => { setError(''); setAttempt(v => v + 1); } }, t('retry'))) : h('p', { role: 'status' }, t('loading')));
     }
     return {
-      inject: ['slots', 'locale', 'inputTriggers', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'inputTriggers', 'uiWorkspace', 'uiSession', 'sidebarRight', 'sidebarRightTabs'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(id, copy));
         const t = ctx.locale.bind(id);
@@ -483,11 +1084,12 @@ window.__ModuleLoader__.load({
         // The Dream dock sits above the task dock of the same input area.
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'auto-memory.dream', order: 59 },
           ({ sessionId }) => typeof sessionId === 'string' && sessionId ? h(DreamDock, { key: sessionId, sessionId, t, open }) : null));
+        if(ctx.sidebarRightTabs && ctx.sidebarRight)registerCenter(ctx,t);
         // Strict session slots receive binding.sessionId from uiSession's runtime
         // provider (also for embedded sessions); never consult global selection or inbox.
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock', id: 'auto-memory.tasks', order: 60 },
           ({ sessionId }) => typeof sessionId === 'string' && sessionId ? h(TaskDock, { key: sessionId, sessionId, t }) : null));
-        ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id, order: 67, label: () => t('title'), inject: () => ({ t, call: request, open }) }, Page));
+        ctx.slots.inject('settings.section', () => ctx.slots.register({ name: 'settings.section', id, order: 67, label: () => t('title'), inject: () => ({ t, call: request, open, current:ctx.uiSession?.adapter.current }) }, Page));
       },
     };
   },

@@ -1,18 +1,26 @@
 import {scopeKeys} from './scopes.js';
 import {isSafe} from './engine.js';
 
-const tiers=['session','project','system'];
+const tiers=['session','project','workspace','system'];
+const importance = new WeakMap();
 const repeatKey = r=>r.text.normalize('NFKC').toLowerCase().trim();
-function readRows(db,scope,exclude,pinned){
-  const statement='SELECT note_key,message_id,text,tags FROM notes '+(pinned?"WHERE note_key LIKE 'curated:%' ":'')+'ORDER BY id DESC LIMIT 512';
+function readRows(db,scope,exclude,pinned,library){
+  const metadata=library?.visibleRows(db);
+  const now=Date.now();
+  const statement='SELECT note_key,message_id,text,tags FROM notes '+(pinned?"WHERE note_key LIKE 'curated:%' ":'')+'ORDER BY id DESC'+(metadata?.size?'':' LIMIT 512');
   const rows=[];
   for(const r of db.prepare(statement).all()){
+    const meta=metadata?.get(r.note_key);
+    if(meta?.archived || (meta?.validUntil!=null && meta.validUntil<=now))continue;
     if(exclude.has(r.message_id)||!isSafe(r.text))continue;
     let tags;try{tags=JSON.parse(r.tags)}catch{continue;}
     if(!Array.isArray(tags)||tags.length>16||!tags.every(t=>isSafe(t)&&!/^(private|secret|sensitive|私密|隐私|敏感)$/iu.test(t.trim())))continue;
-    rows.push({text:r.text,tags,scope,kind:r.note_key.startsWith('curated:')?'模型总结':'用户原话'});
+    const row={text:r.text,tags,scope,kind:r.note_key.startsWith('curated:')?'模型总结':'用户原话'};
+    if(meta)importance.set(row,(meta.locked?6:0)+meta.importance);
+    rows.push(row);
   }
-  return rows;
+  if(rows.length>512)rows.sort((a,b)=>(importance.get(b)??0)-(importance.get(a)??0));
+  return rows.slice(0,512);
 }
 // Scope isolation and privacy filtering always precede selection. These features
 // allocate outbound slots only; a local match is never a relevance verdict.
@@ -47,9 +55,10 @@ export function recallCandidates(buckets, query, { reserve = false } = {}) {
     return n;
   };
   const older = rows.slice(24);
+  const core = older.filter(r => importance.get(r)>0).sort((a,b)=>importance.get(b)-importance.get(a)).slice(0,8);
   const ranked = older.map(row => ({ row, score: 2 * overlap(row.tags.join(' ')) + overlap(row.text) }))
     .filter(item => item.score > 0).sort((a, b) => b.score - a.score);
-  const selected = new Set(rows.slice(0, 24));
+  const selected = new Set([...rows.slice(0, 24),...core]);
   for (const { row } of ranked.slice(0, 24)) selected.add(row);
   // Spread the remaining slots across history, including old notes without
   // matching words. Sample each tier separately so a fixed stride cannot skip a tier.
@@ -88,20 +97,41 @@ export function recallCandidates(buckets, query, { reserve = false } = {}) {
   return first.concat(recent, diverse);
 }
 
-export function createScopedReader({store,ranker,optionsFor,signal}){
-  function readPinned(session){const key=scopeKeys(session)?.session;
-    return key?(store(key,false,db=>readRows(db,'session',new Set(),true))??[]):[];
+export function createScopedReader({store,ranker,optionsFor,signal,features}){
+  const {library,policy,workspaces}=features??{};
+  function visibleKeys(session){
+    const keys=scopeKeys(session);
+    if(!keys?.project||policy?.mode(session)==='paused')return;
+    if(workspaces)keys.workspace=workspaces.keyFor(keys.project);
+    return keys;
   }
-  async function recall(session,query,{signal:callerSignal,excludeIds=[]}={}){
+  function readPinned(session){const key=visibleKeys(session)?.session;
+    return key?(store(key,false,db=>readRows(db,'session',new Set(),true,library))??[]):[];
+  }
+  async function recall(session,query,{signal:callerSignal,excludeIds=[],onScores}={}){
     if(signal.aborted||callerSignal?.aborted||!isSafe(query))return [];
-    const keys=scopeKeys(session);if(!keys?.project)return [];
-    const exclude=new Set(excludeIds),buckets=tiers.map(t=>keys[t]?store(keys[t],false,db=>readRows(db,t,exclude,false))??[]:[]);
+    const keys=visibleKeys(session);if(!keys?.project)return [];
+    const exclude=new Set(excludeIds),buckets=tiers.map(t=>keys[t]?store(keys[t],false,db=>readRows(db,t,exclude,false,library))??[]:[]);
+    if(policy && (policy.mode(session)==='local'||!buckets.some(b=>b.length)))return [];
     const rows=recallCandidates(buckets,query,{reserve:true});
     const owner=new Map(rows.map(r=>[repeatKey(r),r]));
     if(!rows.length)return [];
     const bounded=callerSignal?AbortSignal.any([signal,callerSignal]):signal;
-    const hits=await ranker(rows.slice(0,60),query,{...await optionsFor('JEV'),signal:bounded,adaptive:true,reserve:rows.slice(60)});
+    const opts=await optionsFor('JEV');
+    if(bounded.aborted || (policy && (['local','paused'].includes(policy.mode(session)) || !policy.reserve('recall'))))return [];
+    const hits=await ranker(rows.slice(0,60),query,{...opts,signal:bounded,adaptive:true,reserve:rows.slice(60),onScores});
     if(bounded.aborted||!Array.isArray(hits))return [];
+    if(features){
+      const current=visibleKeys(session);
+      if(!current || policy?.mode(session)==='local'||current.workspace!==keys.workspace)return [];
+      // A withdrawal, edit or archival while JEV was running invalidates the stale match.
+      for(const t of new Set(hits.map(r=>r.scope))){
+        if(!tiers.includes(t)||!keys[t])continue;
+        const active=store(keys[t],false,db=>readRows(db,t,exclude,false,library))??[];
+        const texts=new Set(active.map(r=>r.text));
+        for(const row of rows)if(row.scope===t&&!texts.has(row.text))owner.delete(repeatKey(row));
+      }
+    }
     let bytes=0;const unique=new Set(),accepted=[];
     for(const hit of hits){const r=owner.get(repeatKey(hit));if(!r||unique.has(r.text))continue;
       if(bytes+Buffer.byteLength(r.text)>4096)continue;
@@ -111,10 +141,10 @@ export function createScopedReader({store,ranker,optionsFor,signal}){
   }
   function local(session,query,tier){
     if(tier!==undefined && !tiers.includes(tier))return [];
-    const keys=scopeKeys(session);if(!keys?.project||signal.aborted)return [];
+    const keys=visibleKeys(session);if(!keys?.project||signal.aborted)return [];
     const needle=query.normalize('NFKC').trim().toLowerCase();
     if(needle&&!isSafe(needle))return [];
-    return (tier?[tier]:tiers).flatMap(scope=>keys[scope]?store(keys[scope],false,db=>readRows(db,scope,new Set(),false))??[]:[])
+    return (tier?[tier]:tiers).flatMap(scope=>keys[scope]?store(keys[scope],false,db=>readRows(db,scope,new Set(),false,library))??[]:[])
       .filter(r=>!needle||[r.text,...r.tags].some(value=>value.normalize('NFKC').toLowerCase().includes(needle)));
   }
   async function lookup(session,query,opts){opts?.signal?.throwIfAborted();const hits=local(session,query);return hits.length?hits.slice(0,3):recall(session,query,opts);}

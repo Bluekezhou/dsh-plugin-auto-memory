@@ -1,3 +1,4 @@
+import {protectedKey,protectedMeta,visibleRows} from './library/meta.js';
 import {createHash} from 'node:crypto';
 import {scopeKeys} from './scopes.js';
 import {isSafe} from './engine.js';
@@ -49,8 +50,9 @@ function rows(db,key,owner,scope,match) {
   const sources=db.prepare(`SELECT n.*,${generations?'g.generation':'NULL'} AS generation,${curated?'h.version':'NULL'} AS head_version
     FROM notes n ${generations?'LEFT JOIN forget_generations g ON g.note_key=n.note_key':''}
     ${curated?"LEFT JOIN curated_heads h ON n.note_key='curated:'||h.id":''} ORDER BY n.id DESC`).all();
-  const hits=[];
+  const hits=[], metadata=visibleRows(db);
   for (const r of sources) {
+    if(protectedMeta(metadata.get(r.note_key),Date.now()))continue;
     let tags;try {tags=JSON.parse(r.tags);} catch {continue;}
     if (!isSafe(r.text)||!Array.isArray(tags)||tags.length>16||!tags.every(isSafe)||!match(r.text,tags)) continue;
     const summary=r.note_key.startsWith('curated:');
@@ -93,7 +95,7 @@ export function createForgetStore(store) {
         const summary=row.id.startsWith('m_');
         const current=summary ? has(db,'curated_heads') && db.prepare(`SELECT n.* FROM notes n JOIN curated_heads h ON n.note_key='curated:'||h.id WHERE h.id=? AND h.version=?`).get(row.id,row.version) :
           row.version===1 && row.id.startsWith('o_') && db.prepare('SELECT n.* FROM notes n JOIN forget_generations g USING(note_key) WHERE g.generation=?').get(row.id.slice(2));
-        if (!current || stamp(current)!==row.stamp || current.text!==row.text) return {status:'stale'};
+        if (!current || protectedKey(db,current.note_key) || stamp(current)!==row.stamp || current.text!==row.text) return {status:'stale'};
         db.prepare('INSERT INTO forget_history VALUES(?,?,?,?,?,?,?)').run(row.id,row.version,current.note_key,current.message_id,current.text,current.tags,mid);
         db.prepare('DELETE FROM notes WHERE note_key=?').run(current.note_key);
         if (summary) db.prepare('DELETE FROM curated_heads WHERE id=? AND version=?').run(row.id,row.version);
