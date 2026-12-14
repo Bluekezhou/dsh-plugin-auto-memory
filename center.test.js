@@ -24,14 +24,14 @@ function setup(t,services={}){
   let handler, owner=true,recalls=0,intents=0;
   const ctx={get:k=>({ ...services,profileContext:{dir:root},workspaceRegistry:registry,agents:{get:id=>({session:sessions.get(id)})}}[k]),
     on:(k,f)=>events.set(k,f),effect:f=>f(),inject:(_,f)=>f(ctx),
-    connection:{admit:()=>({peer:{principal:{kind:owner?'owner':'guest'}}})},webServer:{register:o=>{handler=o.handler;}}};
+    webServer:{register:o=>{handler=o.handler;}}};
   const storage=createStorage(ctx),features=createCenter(ctx,storage,()=>({}));
   installCenter(ctx,features);
   const api=async (feature,action,input={},scope='project',sessionId='one',headers={},extra={})=>{
     const req=Readable.from([Buffer.from(JSON.stringify({sessionId,feature,action,input,scope,...extra}))]);
     req.method='POST';req.headers={host:'localhost',origin:'http://localhost','content-type':'application/json','x-auto-memory-center':'1',...headers};
     const res={writeHead(status){this.status=status;},end(body){this.body=body&&JSON.parse(body);}};
-    await handler(req,res);return res;
+    await handler(req,res,{principal:{kind:owner?'owner':'guest'}});return res;
   };
   const call=async (...args)=>{const res=await api(...args);assert.equal(res.status,200);return res.body;};
   const save=(key,text='项目默认使用青杉验收代号。')=>storage.store(key,true,db=>applyCurated(db,{action:'save',requestId:randomUUID(),messageId:randomUUID(),text,tags:['约定'],sources:[{kind:'user',sessionId:'one',seq:1,sha256:'f'.repeat(64),quote:text}]}));

@@ -1,3 +1,4 @@
+import { authenticated } from './fixtures/web-host.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
@@ -34,8 +35,8 @@ async function fixture(t) {
   const ctx = { on(name, fn) { handlers.set(name, [...(handlers.get(name) ?? []), fn]); },
     get: k => ({ profileContext: { dir: profile }, agents: { get: id => agents.get(id) }, workspaceRegistry: { list: () => [{ path: cwd, title: 'P' }], archivedSessionIds: [] },
       schedule, credentials: { readRecord: async () => record, modifyRecord: async (_n, fn) => (record = await fn(record)) }, sessionPersistence: { list: async () => [] } })[k],
-    inject(deps, fn) { assert.deepEqual(deps, ['webServer', 'connection']); fn({ webServer: { register(r) { route = r; return () => {}; } },
-      connection: { admit(req) { const who = req.headers.cookie; return who === 'owner' || who === 'guest' ? { peer: { principal: { kind: who } } } : { rejection: 401 }; } }, effect(fn) { fn(); } }); },
+    inject(deps, fn) { assert.deepEqual(deps, ['webServer']); fn({ webServer: { register(r) { route = r; return () => {}; } },
+      effect(fn) { fn(); } }); },
     logger: { warn() {} } };
   const storage = createStorage(ctx), key = projectKey(cwd);
   const options = { store: storage.store, listKeys: storage.listKeys, readConfig: async () => readDream(record),
@@ -44,7 +45,7 @@ async function fixture(t) {
   const scheduler = createDreamScheduler(ctx, { ...options, log: () => {} });
   installDreamWeb(ctx, { ...options, scheduler, dream });
   assert.equal(route.path, path);
-  const server = createServer(route.handler); await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const server = createServer(authenticated(route)); await new Promise(r => server.listen(0, '127.0.0.1', r));
   t.after(() => new Promise(r => server.close(r)));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const request = (method = 'GET', query = '', input, overrides = {}) => {
@@ -58,6 +59,7 @@ async function fixture(t) {
     const defs = new Map();
     const registry = { restrict: () => () => {}, register(d) { defs.set(d.name, d); return () => defs.delete(d.name); }, guard: () => () => {} };
     const a = { session: { id, header: { agentPreset: DREAM_PRESET, cwd, delegationDepth: 0 }, append() {} }, ctx: { get: () => registry }, model: { current: () => ({ provider: 'p', model: 'm' }) } };
+    agents.set(id, a);
     for (const fn of handlers.get('agent/created')) fn({ agent: a });
     a.call = (name, args) => defs.get(name).execute(args, { agent: a });
     return a;

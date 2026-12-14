@@ -209,7 +209,9 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         if(!store(n.key,false,db=>canDream(db,{id:n.ref??n.id,version:n.version},now())))throw Error('Memory changed or protected; refresh dream_status.');
         renew(run);
         run.opened.add(n.id);
-        const versions = n.kind === 'curated' ? (store(n.key, false, db => history(db, n.ref ?? n.id)) ?? []) : [];
+        // A cross-partition reference grants only its filtered current snapshot,
+        // not old revisions that may have been corrected or screened out.
+        const versions = n.writable && n.kind === 'curated' ? (store(n.key, false, db => history(db, n.id)) ?? []) : [];
         return { id: n.id, kind: n.kind === 'curated' ? '模型总结' : '用户原话', ...(!n.writable && { readonly: true }), text: n.text, tags: n.tags, recordedAt: day(n.recordedAt),
           versions: versions.map(v => ({ version: v.version, recordedAt: day(v.recordedAt), text: v.text, tags: v.tags })),
           quotes: n.sources.map((s, i) => ({ id: 'q' + (i + 1), kind: s.kind, quote: s.quote, ...(n.explicit===i && {explicitlyGlobal:true}) })) };
@@ -372,8 +374,9 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     return recorded ?? session?.header?.agentPreset ?? null;
   };
   const liveAgent = session => { try { return ctx.get?.('agents')?.get(session.id); } catch { /* no registry */ } };
-  function uninstall(agent) {
-    if (!agent) return;
+  const main = session => !!session?.header && session.header.origin === undefined && (session.header.delegationDepth ?? 0) === 0;
+  function uninstall(agent, replace = false) {
+    if (!agent || (!replace && agent[INSTALL]?.token !== token)) return;
     for (const dispose of agent[INSTALL]?.disposers ?? []) { try { dispose(); } catch { /* already gone */ } }
     delete agent[INSTALL]; mine.delete(agent);
   }
@@ -381,20 +384,28 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
   function install(agent) {
     const prior = agent[INSTALL];
     if (prior?.token === token) return true;
-    if (prior) uninstall(agent);
+    if (prior) uninstall(agent, true);
+    const disposers = [];
     try {
       const registry = agent.ctx.get('tools');
-      const disposers = [registry.restrict({ allow: [] })];
+      disposers.push(registry.restrict({ allow: [] }));
       for (const [name, def] of Object.entries(tools)) disposers.push(registry.register({ name, ...def, output,
-        execute: async (args, exec) => { if (exec?.agent !== agent) throw Error('Dream tools belong to their own session.'); exec.signal?.throwIfAborted(); return def.execute(args, exec); } }));
+        execute: async (args, exec) => {
+          if (exec?.agent !== agent || agent[INSTALL]?.disposers !== disposers || !main(agent.session) ||
+              !isDreamSession(agent.session) || liveAgent(agent.session) !== agent) throw Error('Dream tools belong to their own session.');
+          exec.signal?.throwIfAborted();
+          return def.execute(args, exec);
+        } }));
       disposers.push(registry.guard(exec => (exec.agent === agent && !DREAM_TOOLS.includes(exec.name) ? 'Tool is outside the memory Dream preset.' : undefined)));
       agent[INSTALL] = { token, disposers }; mine.add(agent);
       return true;
-    } catch (error) { ctx.logger?.warn?.('Memory Dream tools unavailable: ' + String(error?.message ?? error)); return false; }
+    } catch (error) {
+      for (const dispose of disposers.reverse()) { try { dispose(); } catch {} }
+      ctx.logger?.warn?.('Memory Dream tools unavailable: ' + String(error?.message ?? error)); return false; }
   }
   // Bring a session's mark and its agent's tools in line with the preset it runs now.
   function sync(session, agent = liveAgent(session), selected) {
-    const dream = (selected ?? recordedPreset(session)) === DREAM_PRESET;
+    const dream = main(session) && (selected ?? recordedPreset(session)) === DREAM_PRESET;
     if (dream !== isDreamSession(session)) markDreamSession(session, dream);
     if (agent && agent.session === session) { if (dream) install(agent); else if (agent[INSTALL]) uninstall(agent); }
     return dream;
@@ -404,9 +415,11 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
   // A session created with the preset (scheduled task, resume) is equipped here.
   ctx.on('agent/created', ({ agent }) => {
     const session = agent.session;
-    if (!session || session.header.origin !== undefined || (session.header.delegationDepth ?? 0) !== 0) return;
+    if (!main(session)) return;
     sync(session, agent);
   }, { global: true });
+
+  for (const agent of ctx.get?.('agents')?.list?.() ?? []) sync(agent.session, agent);
 
   // A blank session that selects the preset in place is recomposed without a new
   // agent/created, so it is equipped when its selection is logged. Every other
@@ -447,6 +460,10 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
       const stray = payload.step === 1 && !human && (payload.messages ?? []).find(isDreamReminder);
       return stray ? refuse(session, 'stray', reminderScope(textOf(stray)), 'stray') : next();
     }
+    if (!main(session) || payload.agent[INSTALL]?.token !== token) return { kind: 'reject' };
+    const registry = payload.agent.ctx.get('tools');
+    const visible = registry.getAll(payload.agent);
+    if (visible.some(def => !DREAM_TOOLS.includes(def.name))) throw Error('Unexpected memory Dream tool.');
     const policy=features?.policy;
     if(policy && ['local','paused'].includes(policy.mode()))return refuse(session,'skipped','project','policy');
     if (!human && (payload.messages??[]).some(m=>m.source?.kind==='session-link'))return {kind:'reject'};

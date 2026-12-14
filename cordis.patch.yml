@@ -23,8 +23,8 @@
                 literal quotes). A structured_output call that fails the host's gate comes back to you as a tool error
                 naming the check: correct only that point and call structured_output again. Rows you already opened
                 stay citable, so do not search again; three corrections are allowed before the last attempt stands.
-          - id: memory-organizer-executor
-            name: '@deepseek-ai/dsh-tool-executor-native'
+          - id: memory-organizer-root
+            name: '@deepseek-ai/dsh-tool-registry-native'
           - id: memory-organizer-tools
             name: dsh-plugin-auto-memory/memory-tools
     - id: preset-auto-memory-dreamer
@@ -55,7 +55,7 @@
                 language: what changed, what was skipped, and how to undo; report skipped or deferred work; only call the
                 memories already tight after an explicit no-change result. When the user later confirms, declines or asks to undo in this
                 conversation, use dream_confirm or dream_undo with the runId; never confirm on your own.
-          - id: memory-dreamer-executor
-            name: '@deepseek-ai/dsh-tool-executor-native'
+          - id: memory-dreamer-root
+            name: '@deepseek-ai/dsh-tool-registry-native'
           - id: memory-dreamer-mask
             name: dsh-plugin-auto-memory/dream-tools

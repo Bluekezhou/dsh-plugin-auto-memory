@@ -91,7 +91,8 @@ test('installed DeepSeek adapter serializes assistant history and consumes a com
   const require = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
   const { DeepSeekAdapter } = require('@deepseek-ai/dsh-llm-deepseek');
   const llm = new DeepSeekAdapter({
-    options: () => ({ models: [], defaults: {}, baseURL: 'http://localhost', streamIdleTimeoutMs: 5000 }),
+    // 0.3 reads filePolicy even when the transcript has no attachments.
+    options: () => ({ models: [], defaults: {}, baseURL: 'http://localhost', streamIdleTimeoutMs: 5000, filePolicy: { uploadConcurrency: 1 } }),
     resolveAuth: () => ({ headers: {} }), resolveUserId: () => 'fixture',
     prepareExtensions: () => ({ fields: {}, accept() {} }),
   });

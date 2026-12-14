@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import {createNativeWorker,createGate,installGate,gates,WORKER_TIMEOUT_MS} from './native-worker.js';
 import {MAX_REJECTIONS} from './proposal.js';
 import {FINALIZE_MS} from './memory-tools.js';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import { toolHost } from './fixtures/tool-host.js';
 
 const row={id:'s3',kind:'user',text:'命名规则使用纯中文。',source:{seq:3}};
 const save={action:'save',text:'命名规则使用纯中文。',tags:['命名'],sources:[{id:'s3',quote:'使用纯中文'}]};
@@ -137,11 +136,7 @@ test('the gate lets the call through after three corrections or within thirty se
   assert.equal((await late.run()).action,'save');assert.equal(seen,1);
 });
 test('the gate reaches the child from its own scope through agent/created, not from the entry scope; removed with the worker',{skip:!process.env.DSH_INSTALL_DIR},async t=>{
-  const r=createRequire(join(process.env.DSH_INSTALL_DIR,'package.json'));
-  const {Context}=await import(r.resolve('@deepseek-ai/cordis'));
-  const {createScope,scopeTarget,bindScopeParent}=await import(r.resolve('@deepseek-ai/dsh-scope'));
-  const ctx=new Context(),sys=ctx.plugin((await import(r.resolve('@deepseek-ai/dsh-system-prompt'))).default),svc=ctx.plugin((await import(r.resolve('@deepseek-ai/dsh-tools'))).default);await sys;await svc;
-  t.after(async()=>{await svc.dispose();await sys.dispose();});
+  const {ctx,createScope,scopeTarget,bindScopeParent}=await toolHost(t);
   const entryKey={},entry=createScope(ctx,entryKey);installGate(entry.ctx);t.after(()=>entry.dispose());
   const opened=new Map([['s3',row]]),stats={rejections:0},long={...save,text:'命名规则使用纯中文。'.repeat(60)};
   const gate=createGate({childId:'child-a',opened,shown:[],alias:new Map(),stats,deadline:Date.now()+300000,isCurrent:()=>true});

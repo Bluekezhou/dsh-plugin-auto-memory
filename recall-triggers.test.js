@@ -74,24 +74,30 @@ test('reject unsupported sources, inherited envelopes, malformed scopes and sens
   }
 });
 
-function tool(recall) {
-  let definition, when;
-  registerQueryMemory({ inject(keys, cb) { assert.deepEqual(keys, ['tools']); cb({ tools: { register(d, o) { definition = d; when = o.when; } } }); } }, recall);
+function tool(recall, ...sessions) {
+  const agents = sessions.map((session, id) => ({ session: Object.assign(session, { id }) }));
+  let registry;
+  registerQueryMemory({ inject(keys, cb) {
+    assert.deepEqual(keys, ['tools', 'agents']);
+    cb({ agents: { list: () => agents, get: id => agents[id] }, on() {}, tools: { include(r) { registry = r; } } });
+  } }, recall);
+  const definition = registry.get('query_memory', agents[0]);
   assert.equal(definition.name, 'query_memory');
   assert.deepEqual(definition.parameters.required, ['query']); assert.equal(definition.parameters.additionalProperties, false);
-  return { definition, when };
+  return { definition, registry, agents };
 }
 
 test('explicit requests use only the calling session and shared scoped recall; output is bounded', async () => {
   const a = session('/a'), b = session('/b'), hits = new Map([[a, '甲规则'], [b, '乙规则']]);
   const signal = new AbortController().signal, calls = [];
-  const { definition: d, when } = tool(async (s, q, opt) => {
+  const { definition: d, registry, agents } = tool(async (s, q, opt) => {
     calls.push(q); assert.equal(opt.signal, signal); assert.deepEqual([...opt.excludeIds], []);
     return Array(5).fill({ text: hits.get(s), tags: ['显示'], kind: '模型总结', scope: '/private', sources: ['raw'] });
-  });
-  for (const s of [a, b]) {
-    assert.equal(when({ agent: { session: s } }), true);
-    const rows = await d.execute({ query: '  scope=/b  ' }, { agent: { session: s }, signal });
+  }, a, b);
+  for (const agent of agents) {
+    const s = agent.session;
+    assert.equal(registry.get('query_memory', agent), d);
+    const rows = await d.execute({ query: '  scope=/b  ' }, { agent, signal });
     assert.deepEqual(rows, Array(3).fill({ text: hits.get(s), tags: ['显示'], kind: '模型总结' }));
     assert.deepEqual(d.output.render({}, rows), [{ type: 'text', text: JSON.stringify(rows) }]);
   }
@@ -100,14 +106,16 @@ test('explicit requests use only the calling session and shared scoped recall; o
 
 test('explicit lookup rejects routing knobs, standalone/subagent calls, invalid queries and cancellation', async () => {
   let calls = 0;
-  const { definition: d, when } = tool(() => { calls++; throw new Error('database path /secret'); });
-  const exec = { agent: { session: session() }, signal: new AbortController().signal };
+  const { definition: d, registry, agents } = tool(() => { calls++; throw new Error('database path /secret'); }, session(), session('/a', { origin: 'subagent' }));
+  const exec = { agent: agents[0], signal: new AbortController().signal };
   for (const field of ['session', 'sessionId', 'scope', 'cwd', 'path', 'excludeIds', 'signal']) {
     await assert.rejects(d.execute({ query: '主题', [field]: '/elsewhere' }, exec));
   }
   for (const query of ['', null, 'API_KEY=demo', 'r '.repeat(1100)]) await assert.rejects(d.execute({ query }, exec));
-  for (const agent of [undefined, { session: session('/a', { origin: 'subagent' }) }]) {
-    assert.equal(when({ agent }), false);
+  // RC1's unscoped catalog lists the tool, but execution still needs a live main Agent.
+  assert.equal(registry.get('query_memory'), d);
+  assert.equal(registry.get('query_memory', agents[1]), undefined);
+  for (const agent of [undefined, agents[1], { session: agents[0].session }]) {
     await assert.rejects(d.execute({ query: '主题' }, { ...exec, agent }));
   }
   await assert.rejects(d.execute({ query: '主题' }, { ...exec, signal: AbortSignal.abort() }), { name: 'AbortError' });

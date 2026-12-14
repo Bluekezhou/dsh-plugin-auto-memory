@@ -124,13 +124,11 @@ function reply(res, status, data) {
   res.end(JSON.stringify(data));
 }
 export function installSettings(ctx, getHealth) {
-  return ctx.inject(['webServer', 'connection', 'credentials'], scope => {
+  return ctx.inject(['webServer', 'credentials'], scope => {
     const probe = createProbe(async stage => options(await scope.credentials.readRecord(RECORD), stage));
-    scope.effect(() => scope.webServer.register({ kind: 'exact', path: PATH, async handler(req, res) {
+    scope.effect(() => scope.webServer.register({ kind: 'exact', path: PATH, auth: 'required', async handler(req, res, peer) {
       try {
-        const admission = scope.connection.admit(req);
-        if (admission.rejection === 401) throw new RequestError(401, 'Authentication required');
-        if (admission.rejection || admission.peer?.principal?.kind !== 'owner') throw new RequestError(403, 'Forbidden');
+        if (peer?.principal?.kind !== 'owner') throw new RequestError(403, 'Forbidden');
         const store = scope.credentials;
         if (req.method === 'GET') return reply(res, 200, view(await store.readRecord(RECORD), await readStorageHealth(getHealth)));
         if (req.method !== 'POST') throw new RequestError(405, 'Method not allowed');

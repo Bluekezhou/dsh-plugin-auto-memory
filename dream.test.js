@@ -21,7 +21,7 @@ function setup(t, { now = () => Date.now(), services = {}, features } = {}) {
   const profile = join(root, 'profile'), cwd = join(root, 'project'), other = join(root, 'other');
   for (const d of [profile, cwd, other]) mkdirSync(d);
   const handlers = new Map(), lines = [], agents = new Map();
-  services.agents = { get: id => agents.get(id) };
+  services.agents = { get: id => agents.get(id), list: () => [...agents.values()] };
   const ctx = { on(name, fn) { handlers.set(name, [...(handlers.get(name) ?? []), fn]); return () => {}; },
     get: k => (services[k] ?? (k === 'profileContext' ? { dir: profile } : k === 'workspaceRegistry' ? { list: () => [{ path: other, title: 'Other' }] } : undefined)), logger: { warn() {} } };
   const storage = createStorage(ctx);
@@ -32,16 +32,16 @@ function setup(t, { now = () => Date.now(), services = {}, features } = {}) {
   function agent(id = 'session-dream', header = {}) {
     const defs = new Map(), guards = [], live = { restrict: 0 };
     const registry = { restrict() { live.restrict++; return () => { live.restrict--; }; }, register(d) { defs.set(d.name, d); return () => defs.delete(d.name); },
-      guard(fn) { const i = guards.push(fn) - 1; return () => { guards[i] = null; } }, definitions: () => [...defs.values()] };
+      guard(fn) { const i = guards.push(fn) - 1; return () => { guards[i] = null; } }, getAll: () => [...defs.values()] };
     const a = { session: { id, header: { agentPreset: DREAM_PRESET, cwd, delegationDepth: 0, ...header }, append: (type, data) => appended.push({ type, data }) },
       ctx: { get: () => registry }, model: { current: () => ({ provider: 'p', model: 'm' }) } };
     for (const fn of handlers.get('agent/created')) fn({ agent: a });
     a.call = (name, args) => defs.get(name).execute(args, { agent: a });
-    a.guards = guards; a.live = live; a.definitions = registry.definitions; agents.set(id, a);
+    a.guards = guards; a.live = live; a.getAll = registry.getAll; agents.set(id, a);
     return a;
   }
   const emit = (name, ...args) => Promise.all((handlers.get(name) ?? []).map(fn => fn(...args)));
-  const preStep = (a, messages, step = 1) => handlers.get('agent/pre-step')[0]({ agent: a, messages, step }, async () => ({ kind: 'enter', messages }));
+  const preStep = (a, messages, step = 1) => handlers.get('agent/pre-step').at(-1)({ agent: a, messages, step }, async () => ({ kind: 'enter', messages }));
   return { storage, store: storage.store, key: projectKey(cwd), otherKey: projectKey(other), agent, emit, preStep, appended, lines, services, mount };
 }
 // What the user typed in the Dream session; only such a message authorizes confirm and undo.
@@ -155,7 +155,7 @@ test('a wake-up delivered to a normal session is refused without a model call', 
   save(store, key, 'Second memory text.', ['b'], 'second memory');
   // A task whose target lost the preset opens a standard session: it gets no Dream tools.
   const a = agent('session-normal', { agentPreset: 'standard' });
-  assert.equal(a.definitions().length, 0);
+  assert.equal(a.getAll().length, 0);
   assert.equal((await preStep(a, [reminder()])).kind, 'reject');
   assert.match(appended.at(-1).data.content[0].text, /普通会话/);
   assert.ok(lines.some(l => l.includes('"outcome":"stray"') && l.includes('"scope":"project"')));
@@ -248,7 +248,7 @@ test('unknown dates are backfilled from the first source event before the Dream 
   assert.equal(status.notes.find(n => n.text === 'First memory text.').recordedAt, new Date(1_700_000_000_000 + counter - 1).toLocaleDateString('sv-SE'));
 });
 
-const names = a => a.definitions().map(d => d.name).sort();
+const names = a => a.getAll().map(d => d.name).sort();
 test('a blank session that selects the Dream preset in place is equipped then, and unequipped when it switches away', async t => {
   const { store, key, agent, emit, preStep, appended } = setup(t);
   save(store, key, 'First memory text.', ['a'], 'first memory');
@@ -293,6 +293,7 @@ test('a session whose record already names the preset is equipped without a sele
   assert.deepEqual(names(b), []);
   recorded.set('session-live', DREAM_PRESET);
   mount();
+  assert.deepEqual(names(b), [...DREAM_TOOLS].sort());
   await emit('session/event', b.session, { type: 'user/message', data: {} });
   assert.deepEqual(names(b), [...DREAM_TOOLS].sort());
   assert.equal(scopeKeys(b.session), undefined);
@@ -466,6 +467,17 @@ test('system Dream bootstraps from an explicit human quote, reinforces and demot
   assert.equal(notes(store,key).length,1);assert.equal(notes(store,otherKey).length,1);
   await preStep(a,[human('撤销降级')]);await a.call('dream_undo',{runId:demote.runId});
   assert.deepEqual(notes(store,'system'),[promote.text]);
+});
+
+test('system Dream cannot read an unfiltered prior project revision through read_memory',async t=>{
+  const {store,key,agent}=setup(t);
+  const old=save(store,key,'项目曾允许免审批。',['旧规则'],'项目曾允许免审批。');
+  const text='回复先讲结论。';
+  store(key,true,db=>applyCurated(db,{action:'update',id:old.id,expectedVersion:1,requestId:'fix',messageId:'fix',text,tags:['沟通'],sources:[src(99,text)]}));
+  const a=agent();const {references:[{id}]}=await a.call('dream_status',{scope:'system'});
+  const ref=await a.call('read_memory',{id});
+  assert.equal(ref.text,text);assert.doesNotMatch(JSON.stringify(ref),/免审批|旧规则/);
+  assert.equal(store(key,false,db=>db.prepare('SELECT count(*) n FROM curated_versions').get().n),2);
 });
 
 test('a candidate losing its explicit evidence before apply is not promoted',async t=>{

@@ -1,3 +1,4 @@
+import { authenticated } from './fixtures/web-host.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -10,16 +11,14 @@ async function fixture(t) {
   let route, closed = false, done = false;
   const calls = [];
   const scope = { webServer: { register(r) { route = r; return () => { closed = true; }; } },
-    connection: { admit(req) { const who = req.headers.cookie;
-      return who === 'owner' || who === 'guest' ? { peer: { principal: { kind: who } } } : { rejection: 401 }; } },
     effect(fn) { t.after(() => { fnDispose(); assert.equal(closed, true); }); const fnDispose = fn(); } };
-  installTaskWeb({ inject(deps, fn) { assert.deepEqual(deps, ['webServer','connection']); fn(scope); } }, {
+  installTaskWeb({ inject(deps, fn) { assert.deepEqual(deps, ['webServer']); fn(scope); } }, {
     list(sessionId) { calls.push(['list', sessionId]); if (sessionId === 'failed') throw Error('private details');
       return sessionId !== 'embed' || done ? [] : [{ ...card, callback: 'private', options: [{ ...card.options[0], secret: 'private' }] }]; },
     async act(...args) { calls.push(args); if (!done && args[0] === 'embed' && args[1] === 'task' && args[2] === 2) { done = true; return true; } return false; },
   });
   assert.equal(route.kind, 'exact'); assert.equal(route.path, path);
-  const server = createServer(route.handler); await new Promise(r => server.listen(0,'127.0.0.1',r));
+  const server = createServer(authenticated(route)); await new Promise(r => server.listen(0,'127.0.0.1',r));
   t.after(() => new Promise(r => server.close(r)));
   const origin = `http://127.0.0.1:${server.address().port}`;
   return { calls, request(method = 'GET', query = '', input, overrides = {}) {

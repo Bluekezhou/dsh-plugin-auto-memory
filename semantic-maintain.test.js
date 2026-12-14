@@ -4,6 +4,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {runMemoryWorker as legacyWorker} from './fixtures/legacy-worker.js';
 import {createSidecar} from './sidecar.js';
+import {projectEvidence} from './dream-evidence.js';
+import {commitMemos, knownMemos} from './session-memo.js';
+import {installDreamTracking} from './dream-store.js';
 import {scopeKeys} from './scopes.js';
 import {StorageError} from './storage-health.js';
 import {applyCurated,listCurated} from './curated-store.js';
@@ -27,6 +30,46 @@ function fixture(t,{sidecarOptions={},finalAction,evidenceText}={}){
     evidenceFor:({trigger:e})=>{const text=evidenceText??e.data.text,row={id:'e1',kind:'user',text,source:{kind:'user',sessionId:session.id,seq:e.seq,sha256:sha(text)}};return {list:()=>[row],read:()=>row}},...sidecarOptions});
   return {seed,events,calls,stores,reads,receipts,recipients,keys,duringWorker:f=>beforeProposal=f,dbFor:scope=>db.get(keys[scope]),mode:m=>mode=m,save:(text,excerpt)=>{mode='save';proposal=text;quote=excerpt;},rows:scope=>store(keys[scope],false,listCurated)??[],run:(text,hint=routed(),seq=2,overrides={})=>run(session,{type:'user/message',surfaceOp:'append',data:{id:'u'+seq,text,role:'user',source:{kind:'user'},content:[{type:'text',text}]},seq,...overrides},text,keys.project,hint)};
 }
+
+test('legacy candidate, Dream and version tables migrate in place without granting old quotes global scope',async t=>{
+  const h=fixture(t),old=h.seed('project'),db=h.dbFor('project');
+  installDreamTracking(db);
+  db.exec(`ALTER TABLE curated_versions DROP COLUMN created_at;
+    ALTER TABLE dream_state DROP COLUMN more_pending;
+    ALTER TABLE dream_runs DROP COLUMN acknowledged;
+    INSERT INTO dream_runs(id,scope,session_id,trigger,started_at,status,operations) VALUES('run','project','alice','manual',1,'pending','[{"state":"pending"}]');
+    CREATE TABLE system_candidates(id TEXT,version INTEGER,explicit_global INTEGER,PRIMARY KEY(id,version));`);
+  db.prepare('INSERT INTO system_candidates VALUES(?,1,1)').run(old.id);
+  const snapshot=()=>projectEvidence((key,write,fn)=>{assert.equal(write,false);assert.equal(key,h.keys.project);return fn(db);},()=>[h.keys.project],Date.now());
+  assert.equal(snapshot().eligible,false);
+  const oldVersion=()=>db.prepare('SELECT text,tags,sources,request_id FROM curated_versions WHERE id=?').get(old.id);
+  const prior=oldVersion();
+  installDreamTracking(db);installDreamTracking(db);
+  const text='所有项目都先给出结论。';h.save(text,text);
+  await h.run(text,{...routed('system','explicit'),autoProject:true});
+  assert.equal(h.dbFor('system'),undefined);assert.deepEqual(h.receipts,[]);
+  assert.deepEqual(snapshot().refs.map(r=>[r.text,r.explicit]),[[text,0],[before,-1]]);
+  assert.deepEqual(db.prepare('SELECT source_seq FROM system_candidates ORDER BY rowid').all().map(r=>r.source_seq),[null,2]);
+  assert.equal(db.prepare('SELECT count(*) n FROM auto_project_versions').get().n,1);
+  assert.deepEqual(oldVersion(),prior);
+  assert.equal(db.prepare('SELECT created_at FROM curated_versions WHERE id=?').get(old.id).created_at,null);
+  assert.equal(db.prepare('SELECT more_pending FROM dream_state').get().more_pending,0);
+  assert.equal(db.prepare('SELECT operations FROM dream_runs WHERE acknowledged IS NULL').get().operations,'[{"state":"pending"}]');
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+});
+
+test('memo batches preserve explicit pins and prevent a replay from writing another partition',async t=>{
+  const h=fixture(t),pin=h.seed('session'),db=h.dbFor('session');
+  assert.deepEqual(knownMemos(db),[]);
+  const text='本轮仅审核设计文档。',trigger={seq:2,sha256:sha(text),kind:'user',sessionId:'alice'};
+  const batch={requestId:sha(JSON.stringify(['alice','u2'])),messageId:'u2',trigger,
+    operations:[{action:'save',text,tags:['自动备忘','约束'],sources:[{...trigger,quote:text}]}]};
+  assert.equal(commitMemos(db,batch),true);assert.equal(commitMemos(db,batch),false);
+  assert.deepEqual(knownMemos(db).map(r=>r.text),[text]);
+  assert.ok(listCurated(db).some(r=>r.id===pin.id && r.text===before));
+  h.save(text,text);await h.run(text,routed(),2);
+  assert.deepEqual(h.calls,[]);assert.equal(h.dbFor('project'),undefined);
+});
 
 test('out-of-band classification must correspond to the same direct user append',async t=>{
   const h=fixture(t);h.seed('project');for(const overrides of [{sourceEventSeqs:[1]},{type:'assistant/message'},{surfaceOp:'update'},{data:{id:'u2',role:'user',source:{kind:'user',principal:'tool'},content:[{type:'text',text:change}]}},{data:{id:'u2',role:'user',source:{kind:'user'},content:[{type:'text',text:'not the classified input'}]}}])assert.equal(await h.run(change,routed(),2,overrides),false);
@@ -70,7 +113,7 @@ test('global proposals stay project-bound; never read foreign notes, evidence, o
     const hint={...routed(scope,scopeSource),replyId:'confirmed-message'};
     const text='这个名字以后用青杉，可以吗？';h.save(after,text);await h.run(text,hint);
     assert.equal(h.calls[0].request,text);assert.equal(h.calls[0].known.length,1);assert.equal(h.events.at(-1).reason,'committed');
-    assert.deepEqual(h.recipients,['confirmed-message']);await h.run(text,hint);assert.equal(h.calls.length,3);assert.ok(h.reads.filter(r=>r.key!==h.keys[dest]).every(r=>["SELECT 1 FROM sqlite_master WHERE type='table' AND name='curated_requests'",'SELECT 1 FROM curated_requests WHERE request_id=?'].includes(r.sql)));
+    assert.deepEqual(h.recipients,['confirmed-message']);await h.run(text,hint);assert.equal(h.calls.length,3);assert.ok(h.reads.filter(r=>r.key!==h.keys[dest]).every(r=>["SELECT 1 FROM sqlite_master WHERE type='table' AND name='curated_requests'",'SELECT 1 FROM curated_requests WHERE request_id=?'].includes(r.sql) || (r.key===h.keys.session && r.sql==="SELECT 1 FROM sqlite_master WHERE type='table' AND name='memo_batches'")));
     assert.equal(h.dbFor(dest).prepare('select message_id from curated_versions where text=?').get(after).message_id,'u2');
   }
 });

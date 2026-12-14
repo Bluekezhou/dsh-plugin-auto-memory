@@ -57,7 +57,7 @@ export function apply(ctx){
     const b=active.get(agent.session.id);if(b){if(b.child)deny();b.child=agent;live(agent,b);for(const def of definitions(agent,b))tools.register(def);}
     tools.guard(exec=>exec.agent!==agent||!allowed.has(exec.name)?'Tool is outside the memory organizer preset.':undefined);
     // Reject even unexpected own-scope tools (which DSH deliberately exempts from restrict).
-    agent.ctx.on('agent/pre-step',async(payload,next)=>{const decision=await next();if(decision?.kind==='enter'&&tools.definitions(agent).some(d=>!allowed.has(d.name)))throw Error('Unexpected memory organizer tool.');
+    agent.ctx.on('agent/pre-step',async(payload,next)=>{const decision=await next();if(decision?.kind==='enter'&&tools.getAll(agent).some(d=>!allowed.has(d.name)))throw Error('Unexpected memory organizer tool.');
       if(decision?.kind==='enter'&&b){b.steps++;if(b.task.stats)b.task.stats.steps=b.steps;}return decision;});
   });
 }

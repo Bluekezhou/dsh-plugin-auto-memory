@@ -77,8 +77,10 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
       // Historical receipts predate classified scopes. Probe only existence by
       // this host-derived key: never load result JSON, sources, or note rows.
       const seen=()=>[...new Set([key,keys.session,keys.project,keys.system])].filter(Boolean).some(k=>store(k,false,db=>
-        !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='curated_requests'").get() &&
-        !!db.prepare('SELECT 1 FROM curated_requests WHERE request_id=?').get(requestId)));
+        (k===keys.session && !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memo_batches'").get() &&
+          !!db.prepare('SELECT 1 FROM memo_batches WHERE request_id=?').get(requestId)) ||
+        (!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='curated_requests'").get() &&
+          !!db.prepare('SELECT 1 FROM curated_requests WHERE request_id=?').get(requestId))));
       if(seen()){analysis('skipped','duplicate');return true;}
       const route=features?.policy.model('maintain')??agent.model?.current?.();
       if(!route?.provider || !route?.model){await receipt('未保存：当前会话没有可用的模型。','failed','model-unavailable');return true;}

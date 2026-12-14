@@ -35,12 +35,10 @@ function publicCard({ id, version, text, options, input, autoDismiss }) {
   return { id, version, text, options: options.map(({ label, value }) => ({ label, value })), ...(input === true && { input }), ...(autoDismiss === true && { autoDismiss }) };
 }
 export function installTaskWeb(ctx, tasks) {
-  return ctx.inject(['webServer', 'connection'], scope => scope.effect(() => scope.webServer.register({
-    kind: 'exact', path, async handler(req, res) {
+  return ctx.inject(['webServer'], scope => scope.effect(() => scope.webServer.register({
+    kind: 'exact', path, auth: 'required', async handler(req, res, peer) {
       try {
-        const { peer, rejection } = scope.connection.admit(req);
-        if (rejection === 401) throw new HttpError(401);
-        if (rejection || peer?.principal?.kind !== 'owner') throw new HttpError(403);
+        if (peer?.principal?.kind !== 'owner') throw new HttpError(403);
         if (!['GET', 'POST'].includes(req.method)) throw new HttpError(405);
         if (req.method === 'GET') {
           const q = new URL(req.url, 'http://localhost').searchParams, sessionId = q.get('sessionId');

@@ -65,14 +65,26 @@ test('non-compaction replacement, failed summary, fork prefix, completed no-pin 
 test('installed DSH: committed message enters actual deriveMessages; a fresh registry and restored Session do not duplicate it',
   {skip:!process.env.DSH_INSTALL_DIR && 'requires DSH installation'},async()=>{
   const r=createRequire(join(process.env.DSH_INSTALL_DIR,'package.json'));
-  const {Context}=r('@deepseek-ai/cordis'),{Session}=r('@deepseek-ai/dsh-session');
+  const {Context}=r('@deepseek-ai/cordis'),{Session}=r('@deepseek-ai/dsh-session-store');
   const {SessionProjectionRegistry}=r('@deepseek-ai/dsh-session-projection');
-  async function realHost() {const ctx=new Context();ctx.plugin(SessionProjectionRegistry);await new Promise(setImmediate);return ctx;}
-  const s=Session.create('restore-test');compact(s);
-  const first=await realHost();const fn=await createRestore(first,()=>[row]);await request(fn,s);
+  const data = r('@deepseek-ai/dsh-session-data');
+  async function realHost() {
+    const ctx=new Context();
+    new data.SessionDataService(ctx);
+    await ctx.plugin(SessionProjectionRegistry);
+    return ctx;
+  }
+  function session(ctx, log, header) {
+    const id='restore-test';
+    const {buildSessionHeader,checkSessionLog}=r('@deepseek-ai/dsh-session');
+    const checked=checkSessionLog(id,header ?? buildSessionHeader(id),log,undefined,'snapshot');
+    return Session.fromData(new data.ArraySessionData(checked,ctx.sessionData),{mode:log?'restore':'create'});
+  }
+  const first=await realHost(),s=session(first);compact(s);
+  const fn=await createRestore(first,()=>[row]);await request(fn,s);
   const messages=s.deriveMessages();assert.deepEqual(messages.map(m=>m.source.kind),['compact-checkpoint','auto-memory']);
-  const log=Array.from({length:s.seq},(_,i)=>s.eventAt(i));const restored=Session.create(s.id,structuredClone(log),s.header,0);
-  const reopenSeq=restored.seq; // Session.create(seed) adds a lifecycle seed marker.
-  const second=await realHost();await request(await createRestore(second,()=>[row]),restored);
+  const log=Array.from({length:s.seq},(_,i)=>s.eventAt(i));const second=await realHost(),restored=session(second,structuredClone(log),s.header);
+  const reopenSeq=restored.seq;
+  await request(await createRestore(second,()=>[row]),restored);
   assert.deepEqual(restored.deriveMessages(),messages);assert.equal(restored.seq,reopenSeq);
 });

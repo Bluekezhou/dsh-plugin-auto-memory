@@ -40,7 +40,7 @@ for(const prefix of ['', '@memory '])test(`${prefix || 'implicit '}post-restart 
       assert.deepEqual(agentOptions,{provider:'mock',model:'worker'});const task=JSON.parse(prompt[0].text);
       const {limits,...rest}=task;assert.match(limits,/1-4, each a literal quote of 4-240 characters/u);assert.deepEqual(rest,{request:trigger,known:[],sessionPath:path,triggerSeq:160});lifecycle.push('spawn');
       const defs=new Map(),childHooks={};let guard;
-      const tools={restrict:r=>assert.deepEqual(r,{allow:[]}),register:def=>defs.set(def.name,def),definitions:()=>[...defs.values()],guard:f=>{guard=f;}};
+      const tools={restrict:r=>assert.deepEqual(r,{allow:[]}),register:def=>defs.set(def.name,def),getAll:()=>[...defs.values()],guard:f=>{guard=f;}};
       const child={session:{id:childId,header:{origin:'subagent',parentSession:parent.session.id,agentPreset}},ctx:{get:key=>key==='tools'?tools:undefined,on:(key,fn)=>{childHooks[key]=fn;}}};
       created({agent:child});assert.deepEqual([...defs.keys()].sort(),['read_around','search_session']);
       const invoke=async(name,args)=>{const exec={agent:child,name,signal};assert.equal(guard(exec),undefined);lifecycle.push(name);return defs.get(name).execute(args,exec);};

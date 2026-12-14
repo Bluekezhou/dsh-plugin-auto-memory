@@ -60,11 +60,10 @@ async function resolveSession(ctx,id) {
 // Resolve scope on every request. Never accept a database key, directory or
 // profile from a browser, even for the owner. Session slots can be embedded.
 export function installCenter(ctx, features) {
-  return ctx.inject(['webServer','connection'], scope => scope.effect(() => scope.webServer.register({
-    kind:'exact', path, async handler(req,res) {
+  return ctx.inject(['webServer'], scope => scope.effect(() => scope.webServer.register({
+    kind:'exact', path, auth: 'required', async handler(req, res, peer) {
       try {
-        const {peer,rejection} = scope.connection.admit(req);
-        if (rejection || peer?.principal?.kind !== 'owner') throw new HttpError(rejection === 401 ? 401 : 403);
+        if (peer?.principal?.kind !== 'owner') throw new HttpError(403);
         if (req.method !== 'POST') throw new HttpError(405);
         checkWrite(req.headers, 'x-auto-memory-center');
         const body = await readBody(req);

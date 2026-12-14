@@ -55,11 +55,9 @@ export function installDreamWeb(ctx, { store, listKeys, readConfig, modifyConfig
     return { config: publicConfig(config), tasks: rows, pending, runs: runs.slice(0, 30) };
   }
 
-  return ctx.inject(['webServer', 'connection'], scope => scope.effect(() => scope.webServer.register({ kind: 'exact', path: PATH, async handler(req, res) {
+  return ctx.inject(['webServer'], scope => scope.effect(() => scope.webServer.register({ kind: 'exact', path: PATH, auth: 'required', async handler(req, res, peer) {
     try {
-      const { peer, rejection } = scope.connection.admit(req);
-      if (rejection === 401) throw new HttpError(401);
-      if (rejection || peer?.principal?.kind !== 'owner') throw new HttpError(403);
+      if (peer?.principal?.kind !== 'owner') throw new HttpError(403);
       if (!['GET', 'POST'].includes(req.method)) throw new HttpError(405);
       if (req.method === 'GET') {
         const q = new URL(req.url, 'http://localhost').searchParams, sessionId = q.get('sessionId');

@@ -1,3 +1,4 @@
+import { authenticated } from './fixtures/web-host.js';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
@@ -11,18 +12,15 @@ async function fixture(t, records = new Map(), getHealth) {
     async readRecord(key) { reads++; return structuredClone(records.get(key)); },
     async modifyRecord(key, mutate) { writes++; const next = await mutate(records.get(key)); records.set(key, next); return next; },
   };
-  const scope = { credentials, effect(start) { t.after(start()); }, webServer: { register(r) { route = r; return () => { route = undefined; }; } }, connection: { admit(req) {
-    admissions++;
-    if (req.headers.cookie === 'fixture=owner') return { peer: { principal: { kind: 'owner' } } };
-    if (req.headers.cookie === 'fixture=guest') return { peer: { principal: { kind: 'guest' } } };
-    if (req.headers.cookie === 'fixture=denied') return { rejection: 403 };
-    return { rejection: 401 };
-  } } };
-  const ctx = { inject(names, cb) { assert.deepEqual(names, ['webServer', 'connection', 'credentials']); cb(scope); },
+  const scope = { credentials, effect(start) { t.after(start()); }, webServer: { register(r) { route = r; return () => { route = undefined; }; } } };
+  const ctx = { inject(names, cb) { assert.deepEqual(names, ['webServer', 'credentials']); cb(scope); },
     get(name) { return scope[name]; } };
   installSettings(ctx, getHealth);
   assert.equal(route.kind, 'exact'); assert.equal(route.path, '/api/auto-memory/settings');
-  const server = createServer(route.handler);
+  const server = createServer(authenticated(route, req => {
+    admissions++;
+    return /^fixture=(owner|guest|denied)$/.exec(req.headers.cookie)?.[1];
+  }));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const origin = `http://127.0.0.1:${server.address().port}`;

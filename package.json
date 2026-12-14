@@ -5,6 +5,11 @@
   "type": "module",
   "description": "Tag and recall durable preferences within a DSH workspace.",
   "scripts": { "build": "node build-client.mjs", "evaluate": "node evaluation/cli.js", "test": "node build-client.mjs --check && node --test *.test.js */*.test.js" },
+  "engines": { "dsh": "0.3.0-rc.1" },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1"
+  },
   "exports": { ".": "./index.js", "./client": "./client.js", "./memory-tools": "./memory-tools.js", "./dream-tools": "./dream-tools.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
   "files": ["index.js", "center.js", "library", "policy", "feedback", "workspaces", "reflection", "evaluation", "transfer", "!**/*.test.js", "intent-route.js", "intent-jev.js", "intent-analysis.js", "intent-report.js", "storage-health.js", "forget-dialog.js", "forget-store.js", "scopes.js", "retire.js", "restore.js", "scoped-reader.js", "recall-triggers.js", "sidecar.js", "session-memo.js", "memory-worker.js", "native-worker.js", "memory-tools.js", "proposal.js", "session-reader.js", "evidence.js", "curated-store.js", "dream.js", "dream-evidence.js", "dream-store.js", "dream-proposal.js", "dream-tools.js", "dream-settings.js", "dream-schedule.js", "dream-web.js", "memory-delivery.js", "task-web.js", "settings.js", "probe.js", "client.js", "engine.js", "jev.js", "cordis.patch.yml", "icon.svg", "locale/*.json", "README.md"],
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" }, "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-settings-general", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-input-trigger", "@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-client-ui-sidebar-right", "@deepseek-ai/dsh-client-ui-session"] } }
