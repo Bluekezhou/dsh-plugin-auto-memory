@@ -8,6 +8,7 @@ import { needsDream, readState } from './dream-store.js';
 const SCAN_MS = 10 * 60_000, LIST_MS = 10 * 60_000, RECONCILE_MS = 10 * 60_000, MIN_ACTIVE = 2;
 // How long an automatic trigger waits after a wake-up that left no trace in its partition.
 const HOLD_MS = 60 * 60_000;
+const CHANGE_BATCH = 5;
 const zone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
 export const reminderFor = scope => `执行一次记忆整理（Dream）。范围：${scope}。`;
 /** The fallback rule of a managed task; 'off' and 'weekly' share it, an off fallback leaves the task paused. */
@@ -40,13 +41,25 @@ export function triggerGate({ state, sessions, config, now }) {
     if (now - state.lastDreamAt < config.minHours * 3600_000) return { ok: false, reason: 'too-soon' };
     if (!needsDream(state)) return { ok: false, reason: 'no-change' };
   }
-  if (sessions < config.minSessions) return { ok: false, reason: 'few-sessions' };
+  // Changes count insert/delete events, not distinct notes. Never use a legacy
+  // database's initial snapshot to bypass the first-run session requirement.
+  const batch = state.lastDreamAt !== null && (state.changesSince >= CHANGE_BATCH || state.morePending);
+  if (!batch && sessions < config.minSessions) return { ok: false, reason: 'few-sessions' };
   return { ok: true };
 }
 
 export function createDreamScheduler(ctx, { features, store, listKeys, readConfig, modifyConfig, now = Date.now, log = line => console.info(line) }) {
   const scanned = new Map(), reflected = new Map();
   const fired = new Map(); // partition key -> an admitted wake-up, with the lastDreamAt and retryAfter of the partition then
+  // Match only a known Host delivery receipt. Older or unrelated wake-ups stay
+  // labelled as task deliveries, never inferred from the clock or prompt text.
+  const deliveries=new Map();
+  function source(key,mid) {
+    const delivery=deliveries.get(mid);
+    if(!delivery || delivery.key!==key)return 'schedule';
+    deliveries.delete(mid);
+    return delivery.trigger;
+  }
   let listed, reconciledAt = 0, running = null;
   const journal = record => { try { log('[memory-dream] ' + JSON.stringify(record)); } catch { /* observational */ } };
 
@@ -79,9 +92,38 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
     listed = { at: now(), rows };
     return rows;
   }
-  // Business sessions created since a moment: top-level, not archived, not a Dream's own.
-  const countNew = (rows, since, key, gone) => rows.filter(r => r.origin === undefined && r.depth === 0 && r.preset !== DREAM_PRESET &&
-    !gone.has(r.id) && r.createdAt > since && (!key || projectKey(r.cwd) === key)).length;
+  // Count an archived project header only with anonymous evidence of actual
+  // human activity. Never open an archived session or use it for learning.
+  function countNew(rows, since, key, gone) {
+    const active = key && features?.diagnostics?.activity(key);
+    return rows.filter(r => r.origin === undefined && r.depth === 0 && r.preset !== DREAM_PRESET &&
+      r.createdAt > since && (!gone.has(r.id) || active?.(r.id)) && (!key || projectKey(r.cwd) === key)).length;
+  }
+
+  // Read-only: do not reconcile, reserve budget, reset scan timers or wake a task.
+  async function diagnose(key,state,session) {
+    const {config,tasks}=await readConfig();
+    const rows=await sessions();
+    const fresh=rows ? countNew(rows,state.lastDreamAt??0,key,archived()) : null;
+    const gate=triggerGate({state,sessions:fresh??0,config,now:now()});
+    let reason=gate.reason;
+    if(config.enabled && features && [features.policy.mode(),features.policy.mode(session)].some(m=>['local','paused'].includes(m)))reason='policy';
+    else if(!reason && features && !features.policy.shouldDream(state))reason='adaptive';
+    else if(!reason && unchanged(key,state))reason='awaiting';
+    else if(!reason && tasks[key]?.removed)reason='removed';
+    else if(!reason && features?.policy.remaining?.('dream',key)===false)reason='budget';
+    if(fresh===null && (!reason || reason==='few-sessions'))reason='unavailable';
+    const schedule=ctx.get?.('schedule'),task=tasks[key];
+    let next=null;
+    if(task && !task.removed && schedule?.view){
+      const item=await schedule.view({id:task.id}).catch(()=>null);
+      if(item?.status==='active')next=item.scheduledAt??null;
+      if(!reason && item?.code==='schedule_not_found')reason='removed';
+    }
+    if(!reason && !schedule)reason='unavailable';
+    return {reason:reason??'eligible',fresh,minSessions:config.minSessions,minHours:config.minHours,
+      batch:CHANGE_BATCH,next,earliest:state.lastDreamAt===null?null:state.lastDreamAt+config.minHours*3600000};
+  }
 
   async function create(schedule, config, p) {
     const timing = timingOf(config.cadence);
@@ -145,13 +187,18 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
   }
 
   /** Deliver the wake-up now; the session's own light gate decides whether a model is spent. */
-  async function manualRun(key) {
+  async function manualRun(key,trigger='manual') {
     const schedule = ctx.get?.('schedule'), task = (await readConfig()).tasks[key];
     if (!schedule || !task || task.removed) return 'no-task';
     // The page can change the target between two reconciliations: look right before delivering.
     const item = typeof schedule.view === 'function' ? await schedule.view({ id: task.id }).catch(() => undefined) : undefined;
     if (lostDreamTarget(item, task) && !await repair(schedule, task, item)) return 'target-unrepaired';
     const result = await schedule.run({ id: task.id });
+    const mid=result?.lastDelivery?.messageId;
+    if(!result?.code && typeof mid==='string' && mid){
+      deliveries.set(mid,{key,trigger});
+      if(deliveries.size>256)deliveries.delete(deliveries.keys().next().value);
+    }
     // Until this wake-up shows in the partition, no automatic trigger repeats it.
     if (!result?.code) fired.set(key, { at: now(), ...trace(key) });
     return result?.code ?? 'started';
@@ -162,14 +209,14 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
       if (features && [features.policy.mode(),features.policy.mode(session)].some(m=>['local','paused'].includes(m)))return;
       const keys = scopeKeys(session);
       if (!keys?.project || isDreamSession(session)) return;
+      if (archived().has(session.id)) return;
+      // Reflection has separate, explicit project consent and its own durable gate.
+      if (features && features.policy.mode()==='standard' && features.policy.mode(session)==='standard' && now()-(reflected.get(keys.project)??0)>=SCAN_MS) {
+        reflected.set(keys.project,now());
+        void features.reflection.review(keys.project,{automatic:true,session}).catch(()=>journal({outcome:'reflection-failed',scope:'project'}));
+      }
       const { config } = await readConfig();
       if (config.enabled !== true) return;
-      // Reflection also works before the project has two saved notes. It requires
-      // independent opt-in, cross-session evidence, and a separate JEV budget.
-      if (features && features.policy.mode(session)==='standard' && now()-(reflected.get(keys.project)??0)>=SCAN_MS) {
-        reflected.set(keys.project,now());
-        void features.reflection.review(keys.project).catch(()=>journal({outcome:'reflection-failed',scope:'project'}));
-      }
       if (now() - reconciledAt > RECONCILE_MS) await reconcile();
       const rows = await sessions();
       if (!rows) return;
@@ -183,9 +230,11 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
         const gate = triggerGate({ state, sessions: fresh, config, now: now() });
         // A wake-up that left no trace in the partition is not repeated within the hold.
         const waiting = gate.ok && unchanged(key, state);
+        const limited=gate.ok && !waiting && features?.policy.remaining?.('dream',key)===false;
+        if(limited){journal({outcome:'not-due',trigger:'event',scope,gate:'budget'});continue;}
         journal({ outcome: gate.ok ? (waiting ? 'awaiting' : 'triggered') : 'not-due', trigger: 'event', scope, sessions: fresh, hours: since ? Math.floor((now() - since) / 3600_000) : null,
           ...(gate.ok ? (waiting ? { gate: 'awaiting' } : {}) : { gate: gate.reason }) });
-        if (gate.ok && !waiting) await manualRun(key);
+        if (gate.ok && !waiting) await manualRun(key,'event');
       }
     } catch { journal({ outcome: 'trigger-failed' }); }
   }
@@ -200,7 +249,7 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
 
   // Reconcile now: after a settings save, or when a run is requested from the settings.
   const force = () => { reconciledAt = 0; listed = null; return reconcile(); };
-  return { reconcile: force, maybeTrigger, manualRun, restore, partitions, registry: async () => (await readConfig()).tasks };
+  return { reconcile: force, maybeTrigger, manualRun, restore, partitions, diagnose, source, registry: async () => (await readConfig()).tasks };
 }
 
 /** A finished turn in a business session is when a Dream may start; a Dream's own session never starts one. */

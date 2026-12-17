@@ -222,6 +222,59 @@ test('classification budget accepts only integer milliseconds within bounds',()=
   for (const s of ['1000','30000','4567']) assert.equal(intentTimeoutMs(s),Number(s));
 });
 
+const uncertain = {...values(axis(ids,'maintain',.68),axis(scopes,'unspecified')), explicit_memory:.08, auto_memo:.6};
+const correction = {standing:.32, correction:.94, project:.96, unsafe:.04, guard_private:.03, guard_no_store:.03};
+test('review is separately budgeted, shares no prior context and only offers a project confirmation',async t=>{
+  let first=uncertain, second=correction, reservations=0, metrics;
+  const {requests,options}=await endpoint(t,(body,res)=>res.end(JSON.stringify(answers(body.questions.correction ? second : first))));
+  const text='不是这样，这个站点以后都从目录生成索引。';
+  const classify=()=>classifyMemoryIntent(text,{...options,previous:'只用于首轮',activeMemos:['会话备忘'],
+    reserveReview:async()=>{reservations++;return true;},onAnalysis:m=>{metrics=m;}});
+  const prompt={action:'confirm-maintenance',scope:'project',scopeSource:'default'};
+  assert.deepEqual(await classify(),prompt);
+  assert.equal(requests.length,2);assert.equal(reservations,1);assert.equal(metrics.calls,2);
+  assert.deepEqual(requests[1].body.state,{user_message:text});
+  assert.doesNotMatch(JSON.stringify(metrics),/索引|首轮|备忘/u);
+  first={...uncertain,scope_unspecified:.1,scope_project:.93,maintain:.85,auto_memo:.1};
+  second={...correction,standing:.93,correction:.12};
+  assert.deepEqual(await classify(),{...prompt,scopeSource:'explicit'});
+  first={...first,maintain:.95};
+  assert.deepEqual(await classify(),{action:'maintain',scope:'project',scopeSource:'explicit',autoProject:true});
+  assert.equal(reservations,2);assert.equal(requests.length,5);
+});
+
+test('private, opt-out, ambiguous action, assent, withdrawal and conflicting tiers never enter a second request',async t=>{
+  let first, reservations=0;
+  const {requests,options}=await endpoint(t,(_,res)=>res.end(JSON.stringify(answers(first))));
+  const classify=text=>classifyMemoryIntent(text,{...options,reserveReview:()=>{reservations++;return true;}});
+  for(const patch of [{guard_private:.61},{guard_no_store:.75},{forget:.48},{lookup:.49},{none:.65},{maintain:.54},
+      {dependent_assent:.58},{explicit_memory:.52},{scope_session:.64},{scope_system:.42},{memory_offer:.7}]){
+    first={...uncertain,...patch};
+    assert.ok(['none','no-store'].includes((await classify('示例')).action));
+  }
+  assert.equal(reservations,0);
+  const n=requests.length;
+  assert.deepEqual(await classify('密码：示例'),{action:'none'});assert.equal(requests.length,n);
+});
+
+test('review fails closed on absent/denied budget, cancellation, weak second signal, privacy or malformed reply',async t=>{
+  let second=correction, metrics;
+  const {requests,options}=await endpoint(t,(body,res)=>res.end(JSON.stringify(answers(body.questions.correction ? second : uncertain))));
+  const classify=(reserveReview,signal)=>classifyMemoryIntent('调整手册模板',{...options,reserveReview,signal,onAnalysis:m=>{metrics=m;}});
+  for (const reserve of [undefined,()=>false,()=>1,async()=>undefined]) assert.deepEqual(await classify(reserve),{action:'none'});
+  const controller=new AbortController();
+  assert.deepEqual(await classify(()=>{controller.abort();return true;},controller.signal),{action:'none'});
+  assert.equal(requests.length,5);
+  for(const patch of [{project:.89},{unsafe:.2},{correction:.89},{guard_private:.71},{guard_no_store:.91}]){
+    second={...correction,...patch};
+    assert.deepEqual(await classify(()=>true),{action:patch.guard_no_store?'no-store':'none'});
+    if (patch.guard_private) {assert.equal(metrics.reason,'private');assert.equal(metrics.guardScores.private,patch.guard_private);}
+    if (patch.guard_no_store) assert.equal(metrics.guardScores.no_store,patch.guard_no_store);
+  }
+  second={};assert.deepEqual(await classify(()=>true),{action:'unavailable'});
+  assert.equal(requests.length,17);
+});
+
 test('assent needs a present, unequivocally affirmed offer; privacy and opt-out veto ambiguous and decisive saves',async t=>{
   let answer;const {options}=await endpoint(t,(_b,r)=>r.end(JSON.stringify(answers(answer))));
   const prior='要把这条项目约定存为记忆吗？';

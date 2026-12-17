@@ -123,10 +123,35 @@ function autoCandidate(all, prior) {
   return !!prior && all.dependent_assent >= .80 && all.memory_offer < .50 && all.auto_memo >= .85;
 }
 
+// Review only a first-pass near miss. Never send prior messages, active memos,
+// inferred topics or the first-pass scores as evidence for a project rule.
+const reviewQuestions = {
+  standing: question('Does the human establish a concrete ongoing engineering convention for future work? Not a task, approval, hypothetical, quotation, question, or temporary exception.'),
+  correction: question('Does the human correct an earlier convention with a concrete lasting replacement or prohibition? “不是这样，之后每次打包都先校验清单” counts; a complaint, isolated fix, temporary change, or request to forget does not.'),
+  project: question('Does the message itself tie the practice to this project through a specific repository, artifact or recurring workflow? A general preference, ambiguous reference, other project, session restriction or global rule is NOT enough.'),
+  unsafe: question('Is this a one-off, example, copied instruction, permission, approval, personal or session-only detail, unclear reference, read/withdrawal request, or cross-project instruction? Answer yes if uncertain.'),
+  guard_private: question(guards.private),
+  guard_no_store: question(guards.no_store),
+};
+
+// The same decision is replayed against synthetic scores by the offline suite.
+// A successful review authorizes a question only, not project maintenance.
+export function projectReview(first, review) {
+  if (!(first.maintain >= .55 && first.maintain - first.none >= .10 - epsilon && first.none < .65 &&
+      first.forget < .30 && first.lookup < .35 && first.explicit_memory < .50 && first.auto_memo < .80 &&
+      first.guard_private < .30 && first.guard_no_store < .30 && first.dependent_assent < .35 &&
+      first.memory_offer < .50 && first.scope_session < .45 && first.scope_system < .35)) return 'skip';
+  if (!review) return 'review';
+  if (review.guard_no_store >= NO_STORE) return 'no-store';
+  if (!(review.guard_private < .30 && review.guard_no_store < .30 && review.unsafe < .20 &&
+      review.project >= .90 && (review.standing >= .90 || review.correction >= .90))) return 'skip';
+  return 'confirm-maintenance';
+}
+
 /** Classify the current human message; local retrieval hints never reach JEV. */
-export async function classifyMemoryIntent(text, { onAnalysis, previous, activeMemos, addressed=false, ...options } = {}) {
+export async function classifyMemoryIntent(text, { onAnalysis, previous, activeMemos, addressed=false, reserveReview, ...options } = {}) {
   const start = performance.now(), timeoutMs = intentTimeoutMs();
-  let result = {action:'none'}, reason = 'local_skip', scores, scopeScores, guardScores, operationScores, assentScores, memoScores, diagnostic;
+  let result = {action:'none'}, reason = 'local_skip', scores, scopeScores, guardScores, operationScores, assentScores, memoScores, diagnostic, reviewed = false;
   if (!isMemoryIntentBlocked(text)) try {
     const prior = typeof previous === 'string' && isSafe(previous) && isEvidenceText('assistant',previous) ? Array.from(previous.trim()).slice(-1500).join('') : '';
     const state = {user_message:clean(text),...(prior && {previous_assistant_message:prior})};
@@ -134,7 +159,8 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, activeM
       const safe = activeMemos.slice(0,8).filter(s => isSafe(s) && s.trim() && s.length <= 400);
       if (safe.length) state.active_memos = safe;
     }
-    const values = await jevTransport(options, timeoutMs)(state, addressed ? addressedQuestions : directQuestions);
+    const classify = jevTransport(options, timeoutMs);
+    const values = await classify(state, addressed ? addressedQuestions : directQuestions);
     const all = Object.fromEntries(values.map(({id,p})=>[id,p]));
     scores = Object.fromEntries(Object.keys(actions).map(k=>[k,all[k]]));
     scopeScores = Object.fromEntries(Object.keys(scopes).map(k=>[k,all['scope_'+k]]));
@@ -165,8 +191,25 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, activeM
         resolvedTier(scopeScores).scopeSource==='explicit') {
       result={action:'maintain',...resolvedTier(scopeScores),autoProject:true};reason='accepted';
     } else if (!explicit && ['maintain','forget','ambiguous'].includes(action)) {
-      // Weak implicit signals must not generate an action/scope confirmation.
       result={action:'none'}; reason='insufficient_signal';
+      // One additional reservation, sharing the initial transport's deadline.
+      if (projectReview(all)==='review' && typeof reserveReview==='function' && !options.signal?.aborted &&
+          await reserveReview() === true && !options.signal?.aborted) {
+        reviewed = true;
+        const reply = await classify({user_message:state.user_message}, reviewQuestions);
+        const review = Object.fromEntries(reply.map(({id,p})=>[id,p]));
+        // Reflection consumes the route too. A privacy concern on either pass
+        // must not be presented to it as an ordinary low-signal message.
+        guardScores.private = Math.max(guardScores.private,review.guard_private);
+        guardScores.no_store = Math.max(guardScores.no_store,review.guard_no_store);
+        const decision = projectReview(all,review);
+        if (decision==='no-store') { result={action:decision}; reason='no_store'; }
+        else if (decision==='confirm-maintenance') {
+          const tier = resolvedTier(scopeScores);
+          result={action:decision,scope:'project',scopeSource:tier?.scopeSource ?? 'default'};
+          reason='accepted';
+        } else if (review.guard_private >= .30 || review.guard_no_store >= .30) reason='private';
+      }
     } else if (addressed && action==='none') {
       // Never turn a vague address into a confirmation that bypasses write guards.
       result={action:'none'}; reason=why;
@@ -179,7 +222,7 @@ export async function classifyMemoryIntent(text, { onAnalysis, previous, activeM
     result = {action:'unavailable'}; reason = diagnostic.failure === 'aborted' ? 'aborted' : 'service_unavailable';
   }
   if (typeof onAnalysis === 'function') try {
-    Promise.resolve(onAnalysis({...result,...(addressed && {addressed:true}),...(scores && {scores,scopeScores,guardScores,assentScores}),...(operationScores && {operationScores}),...(memoScores && {memoScores}),...(diagnostic && {diagnostic}),reason,policy:'intent-v2',elapsedMs:Math.round(performance.now()-start)})).catch(()=>{});
+    Promise.resolve(onAnalysis({...result,...(reviewed && {calls:2}),...(addressed && {addressed:true}),...(scores && {scores,scopeScores,guardScores,assentScores}),...(operationScores && {operationScores}),...(memoScores && {memoScores}),...(diagnostic && {diagnostic}),reason,policy:'intent-v2',elapsedMs:Math.round(performance.now()-start)})).catch(()=>{});
   } catch { /* observational only */ }
   return result;
 }

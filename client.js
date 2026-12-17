@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
         denied: '当前连接无权管理工作区记忆设置。', invalid: '未能保存。请检查地址、模型 ID 和密钥格式。',
         saveError: '未能确认保存结果。请检查连接后重试。',
         dreamTitle: '记忆整理', dreamIntro: 'Dream 自动应用合并、改写、撤回和有证据支持的系统记忆提升。7 天内可在原整理会话中撤销未被再次修改的内容。在「记忆中心 → 记忆库」锁定不希望改动的条目。',
-        dreamEnable: '启用自动整理', dreamHint: '开启后，系统 Dream 会跨项目读取记忆摘要和引文，整理会话的模型可能计费。之后需记忆有变化、间隔和新会话数达标，或由定时任务触发。',
+        dreamEnable: '启用自动整理', dreamHint: '系统 Dream 会跨项目读取记忆摘要和引文，模型可能计费。首次整理后，累计 5 次增删或有未完成批次可替代新会话数要求，仍需满足最少间隔。定时兜底独立检查。',
         dreamHours: '最少间隔（小时）', dreamSessions: '期间最少新会话数', dreamCadence: '定时兜底', cadenceWeekly: '每周日 04:00', cadenceDaily: '每天 04:00', cadenceOff: '关闭：只在满足条件或手动时整理',
         dreamTasks: '整理任务', dreamPending: '历史待确认项', dreamEmpty: '暂无整理任务。',
         dreamRunNow: '立即整理', dreamRestore: '恢复任务', dreamTaskRemoved: '任务已在自动化任务页删除', dreamTaskActive: '定时运行中', dreamTaskPaused: '已暂停', dreamLast: '上次整理 {t}', dreamNever: '从未整理', dreamNext: '下次 {t}', dreamMemories: '{n} 条记忆',
@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
         denied: 'This connection cannot manage workspace memory settings.', invalid: 'Could not save. Check the URL, model ID and API key format.',
         saveError: 'Could not confirm the save. Check the connection and try again.',
         dreamTitle: 'Memory dreams', dreamIntro: 'Dream automatically applies merges, rewrites, retirements and evidence-backed promotions to system memory. You can undo unchanged results in the original Dream session for 7 days. Lock notes in Memory center → Library to protect them.',
-        dreamEnable: 'Enable automatic dreams', dreamHint: 'Enabling this lets system Dreams read memory summaries and quotations across projects. Dream model calls may incur charges. Each scope runs after its first conversation, then when memories change and both thresholds are met, or on schedule.',
+        dreamEnable: 'Enable automatic dreams', dreamHint: 'System Dreams read summaries and quotations across projects and may incur charges. After the first run, five insert/delete events or an unfinished batch can replace the session threshold, not the minimum interval. Scheduled checks run separately.',
         dreamHours: 'Minimum hours since the last dream', dreamSessions: 'Minimum new conversations', dreamCadence: 'Scheduled fallback', cadenceWeekly: 'Sundays at 04:00', cadenceDaily: 'Every day at 04:00', cadenceOff: 'Off: only when due, or by hand',
         dreamTasks: 'Dream tasks', dreamPending: 'Pending items from earlier dreams', dreamEmpty: 'No Dream tasks available.',
         dreamRunNow: 'Dream now', dreamRestore: 'Restore task', dreamTaskRemoved: 'The task was deleted on the Automation tasks page', dreamTaskActive: 'Scheduled', dreamTaskPaused: 'Paused', dreamLast: 'Last dream {t}', dreamNever: 'Never dreamed', dreamNext: 'Next {t}', dreamMemories: '{n} memories',
@@ -502,9 +502,9 @@ window.__ModuleLoader__.load({
       const [failure,setFailure]=React.useState('');
       const lang=t('centerLanguage')==='en'?'en':'zh', zh=lang==='zh';
       const panels=settings?{policy:PolicyPanel,transfer:TransferPanel,evaluation:EvaluationPanel}:
-        {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel,workspaces:WorkspacesPanel};
+        {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel,diagnostics:DiagnosticsPanel,workspaces:WorkspacesPanel};
       const names=settings?(zh?['隐私与预算','备份与迁移','评测与试跑']:['Privacy & limits','Backups','Evaluation']):
-        (zh?['记忆库','召回','学习建议','工作区']:['Library','Recall','Suggestions','Workspace']);
+        (zh?['记忆库','召回','学习建议','运行诊断','工作区']:['Library','Recall','Suggestions','Diagnostics','Workspace']);
       const scopes=zh?{session:t('memoScope'),project:'项目',workspace:'工作区',system:'系统'}:{session:t('memoScope'),project:'Project',workspace:'Workspace',system:'System'};
       const modes=zh?{standard:'标准',explicit:'显式维护',local:'仅本地',paused:'暂停'}:{standard:'Standard',explicit:'Explicit',local:'Local only',paused:'Paused'};
       const dirty=React.useRef(false);
@@ -527,16 +527,23 @@ window.__ModuleLoader__.load({
         if(feature==='policy'&&data.settings)setInfo(old=>old&&{...old,mode:data.override??data.settings.mode});
         return data;
       },[sessionId,t]);
-      const call=React.useCallback((action,input={})=>send(page,action,input,scope),[send,page,scope]);
+      const call=React.useCallback(async(action,input={})=>{
+        if((page==='diagnostics' && action==='get') || (page==='reflection' && action==='list')){
+          const current=await send('center','open',{},'project');
+          setInfo(previous=>previous && {...previous,mode:current.mode});
+        }
+        return send(page,action,input,scope);
+      },[send,page,scope]);
       React.useEffect(()=>{
         const ctrl=new AbortController();setFailure('');
         send('center','open',{},'project',ctrl.signal).then(v=>{if(!ctrl.signal.aborted)setInfo(v);},e=>{if(!ctrl.signal.aborted)setFailure(e.message||t('centerError'));});
         return ()=>ctrl.abort();
       },[revision,send,t]);
-      const fixed=['policy','reflection','workspaces'].includes(page);
+      const fixedPages=['policy','reflection','workspaces','diagnostics'];
+      const fixed=fixedPages.includes(page);
       return h('section',{className:settings?'am-center':'am-center am-pane','aria-label':t('centerTitle')},h('style',null,centerCss),
         failure?h('p',{role:'alert'},failure,h('button',{type:'button',onClick:refresh},t('retry'))):!info?h('p',{role:'status'},t('centerLoading')):h(React.Fragment,null,
-          h('nav',{className:'am-tabs','aria-label':t('centerTitle')},Object.keys(panels).map((name,i)=>h('button',{key:name,type:'button','aria-pressed':name===page,onClick:()=>{if(page!==name)navigate(()=>{if(['policy','reflection','workspaces'].includes(name))setScope('project');setPage(name);});}},names[i]))),
+          h('nav',{className:'am-tabs','aria-label':t('centerTitle')},Object.keys(panels).map((name,i)=>h('button',{key:name,type:'button','aria-pressed':name===page,onClick:()=>{if(page!==name)navigate(()=>{if(fixedPages.includes(name))setScope('project');setPage(name);});}},names[i]))),
           h('div',{className:'am-bar'},fixed?h('small',null,page==='policy'?t('centerSessionPolicy'):scopes.project):h('label',null,zh?'范围':'Scope',h('select',{value:scope,onChange:e=>navigate(()=>setScope(e.target.value))},info.scopes.map(k=>h('option',{value:k,key:k},scopes[k])))),h('small',null,modes[info.mode])),
           !settings&&h('p',{className:'am-muted'},page==='library'&&scope==='project'&&info.scopes.includes('session')&&t('memoDiscover')+' ',t(centerHintKey(page,scope,info.mode))),
           h('div',{className:'am-body'},h(panels[page],{key:`${page}:${scope}:${revision}`,call,scope,sessionId,lang,translate:t,refresh,dirty,target,inspect:row=>navigate(()=>{setTarget(row);setPage('library');})}))));
@@ -743,11 +750,13 @@ window.__ModuleLoader__.load({
           dirty.current=false;
           setSaved(action === 'save');
         } catch (e) {
-          setError(lang === 'zh' && e?.message ? e.message : t('操作失败，请重试。', 'Request failed. Check settings or reload to get the latest revision.'));
+          setError((e?.center || lang === 'zh') && e?.message ? e.message : t('操作失败，请重试。', 'Request failed. Check settings or reload to get the latest revision.'));
         } finally { pending.current = false; setBusy(false); }
       }
       React.useEffect(() => { void request('get'); }, []);
-      const reload = h('button', { type: 'button', disabled: busy, onClick: () => request('get') }, t('重新加载并放弃修改', 'Reload and discard edits'));
+      const reload = h('button', { type: 'button', disabled: busy, onClick: () => {
+        if(!dirty.current || window.confirm(t('放弃未保存的修改？','Discard unsaved changes?')))void request('get');
+      } }, t('重新加载并放弃修改', 'Reload and discard edits'));
       const alert = error && h('p', { role: 'alert' }, error);
       if (!data) return h('div', null, alert, error ? reload : t('读取中…', 'Loading…'));
       const s = data.settings;
@@ -776,12 +785,12 @@ window.__ModuleLoader__.load({
         const provider = route.provider.trim(), model = route.model.trim();
         if (!!provider !== !!model) { setError(t('请同时填写或清空提供方与模型。', 'Enter both provider and model, or clear both.')); return; }
         const settings = { ...s, models: { maintain: provider ? { provider, model } : null } };
-        void request('save', { revision: data.revision, override: data.override, settings });
+        void request('save', { revision: data.revision, override: data.override, settings,projectLimit:data.projectLimit });
       }
       return h('form', { onSubmit: submit, style: layout },
         h('fieldset', { disabled: busy, style: layout },
           h('legend', null, t('隐私模式', 'Privacy mode')),
-          h('div', null, t('本页不受上方范围影响。更改配置默认值不会清除其他会话的覆盖设置，即使默认改为暂停。', 'The scope above does not apply here. Changing the profile default, even to Paused, preserves overrides in other sessions.')),
+          h('div', null, t('更改全局默认值不会清除其他会话的覆盖设置，即使默认改为暂停。项目限额只适用于当前项目。', 'Changing the profile default, even to Paused, preserves overrides in other sessions. The project limit only applies to this project.')),
           h('div', { style: columns }, select(t('配置默认', 'Profile default'), s.mode, mode => change({ mode })),
             select(t('本会话覆盖', 'This session'), data.override, value => change({}, value), true)),
           h('strong', null, t('保存后本会话：', 'After saving: ') + modes[data.override ?? s.mode]),
@@ -790,6 +799,11 @@ window.__ModuleLoader__.load({
         h('fieldset', { disabled: busy, style: layout },
           h('legend', null, t('每日逻辑操作限额', 'Daily operation limits') + ' · ' + data.day + ' UTC'),
           h('div', null, t('括号为已预留次数。留空不限，0 禁止；合计和分类同时生效。失败不退回，不代表实际请求数或费用。', 'Reserved counts in parentheses. Blank = unlimited, 0 = disabled. Both total and category limits apply. Failures still count. Not actual requests or charges.')),
+          h('label',{style:layout},t('当前项目合计','Current project total')+` (${data.projectUsed??0})`,
+            h('input',{type:'number',min:0,max:Number.MAX_SAFE_INTEGER,step:1,value:data.projectLimit??'',placeholder:t('不限','Unlimited'),onChange:e=>{
+              dirty.current=true;setSaved(false);setData({...data,projectLimit:e.target.value===''?null:Number(e.target.value)});
+            }})),
+          h('small',null,t('项目限额与下方全局限额同时生效，不含系统 Dream。意图二次判断另计一次。','Project and profile limits both apply. System Dream is excluded from the project cap. A second intent review counts separately.')),
           h('div', { style: columns }, Object.entries(names).map(([key, label]) =>
             h('label', { key, style: layout }, `${label} (${key === 'total' ? data.total : data.counts[key]})`,
               h('input', { type: 'number', min: 0, max: Number.MAX_SAFE_INTEGER, step: 1, value: s.limits[key] ?? '', placeholder: t('不限', 'Unlimited'),
@@ -826,15 +840,22 @@ window.__ModuleLoader__.load({
       async function run(action,input={}) {
         if(lock.current)return;
         setClearing(false);lock.current=true;setBusy(true);setError('');setNotice('');
+        let configured=false;
         try {
           if(action!=='list') {
             const result=await call(action,{...input,revision:data.revision});
+            configured=action==='configure' && result.ok===true;
+            setData(null);
             if(result.status==='failed')setError(status.failed);
             else if(result.status==='reviewed')setNotice(t(`新增 ${result.added} 条建议。`,`${result.added} new suggestions.`));
             else setNotice(status[result.status]||'');
           }
           setData(await call('list'));
-        } catch(e){setError(e.message||t('操作失败，请刷新。','Action failed. Refresh to retry.'));}
+        } catch(e){
+          setData(null);
+          setError(configured?t('设置已生效，状态刷新失败，请刷新核对。','Settings saved, but status failed to load. Refresh to verify.'):
+            e.message||t('无法确认当前状态，请刷新。','Status unavailable. Refresh to verify.'));
+        }
         finally {lock.current=false;setBusy(false);}
       }
       React.useEffect(()=>{if(scope==='project')void run('list');},[scope]);
@@ -846,17 +867,24 @@ window.__ModuleLoader__.load({
       return h('section',{'aria-busy':busy,style:{overflowWrap:'anywhere'}},
         h('p',null,t('仅采集开启后通过隐私检查的本项目用户短消息，最多保留 96 条、14 天。复核会把不同会话的原文发给 JEV，可能产生费用。不读取旧会话；逐条确认才写入。',
           'Only new, privacy-screened short user messages from this project are collected (up to 96 for 14 days). Review sends original text across sessions to JEV and may incur costs. No history scanning. Only approved items are saved.')),
-        h('div',{style:row},data&&(!enabled?button(t('允许本项目采集并发送给 JEV 复核','Allow collection and JEV review for this project'),'configure',{enabled:true}):
+        data&&h('strong',null,!enabled?t('采集关闭。开启后仅手动复核会发送原文，自动复核需另行授权。','Collection off. Only manual review sends text unless you separately enable automatic review.'):
+          data.automatic?t('采集已开启 · 自动复核已开启','Collection on · Automatic review on'):t('采集已开启 · 仅手动复核','Collection on · Manual review only')),
+        h('div',{style:row},data&&(!enabled?button(t('允许本项目采集，手动复核','Allow collection for manual review'),'configure',{enabled:true}):
             clearing?h('div',{style:row},t('清空项目的未确认信号、建议和拒绝记录，保留已保存记忆。','Clear pending evidence, suggestions and dismissals for this project. Saved memories remain.'),
               button(t('确认关闭并清空','Confirm and clear'),'configure',{enabled:false}),h('button',{type:'button',onClick:()=>setClearing(false)},t('取消','Cancel'))):
             h('button',{type:'button',disabled:busy,onClick:()=>setClearing(true)},t('关闭并清空…','Disable and clear…'))),
           enabled&&button(t('复核新信号','Review new evidence'),'review'),button(t('刷新','Refresh'),'list')),
+        enabled&&h('p',null,t('自动复核单独授权，不依赖 Dream。仅发送开启自动复核后采集的原文。新增 20 条、新信号来自 3 个会话或发现纠正线索时，在业务轮次结束或项目 Dream 开始时分批复核，每 12 小时最多一批。关闭自动复核不清空信号，仍可手动复核。',
+          'Automatic review is independent of Dream and only sends messages collected after you enable it. At turn end or project Dream start, 20 new signals, signals from 3 sessions, or a possible correction open a review window. At most one batch per 12 hours. Turning it off keeps signals for manual review.')),
+        enabled&&button(data.automatic?t('关闭自动复核','Disable automatic review'):t('允许自动发送给 JEV 复核','Allow automatic JEV review'),'configure',{automatic:!data.automatic}),
+        enabled&&data.lastAutomaticAt&&h('p',null,t('上次自动复核：','Last automatic review: '),new Date(data.lastAutomaticAt).toLocaleString()),
         h('p',{role:'status'},busy?t('处理中…','Working…'):notice),error&&h('p',{role:'alert'},error),
         enabled&&h('p',null,t(`已采集 ${data.count} 条 · 待确认 ${data.items.length} 条。确认只新增，不替换旧记忆。`,`${data.count} collected · ${data.items.length} pending. Approval adds a note without replacing existing ones.`)),
         enabled&&data.items.map(item=>h('article',{key:item.token,style:{marginBlock:14}},
           h('strong',null,categories[item.kind]),
           h('p',{style:{whiteSpace:'pre-wrap'}},item.text),
-          h('details',null,h('summary',null,t('另一会话的原文依据','Earlier evidence from another session')),h('p',{style:{whiteSpace:'pre-wrap'}},item.earlier)),
+          h('details',null,h('summary',null,t(`原文依据 · ${item.evidence.length} 个独立会话`,`Evidence · ${item.evidence.length} distinct sessions`)),
+            item.evidence.map((ref,i)=>h('p',{key:i,style:{whiteSpace:'pre-wrap'}},new Date(ref.at).toLocaleString(),h('br'),ref.text))),
           h('div',{style:row},button(t('确认写入项目','Save to project'),'accept',{token:item.token}),button(t('拒绝','Dismiss'),'reject',{token:item.token})))));
     }
 
@@ -1041,6 +1069,66 @@ window.__ModuleLoader__.load({
           })),
           h('ul', null, Object.entries(metrics).map(([key, label]) => h('li', { key },
             `${label}@60: ${percent(report.baseline.groups.recall[key])} → ${percent(report.current.groups.recall[key])}`)))));
+    }
+
+    // ui/diagnostics.js
+    function DiagnosticsPanel({call,lang}) {
+      const t=(zh,en)=>lang==='zh'?zh:en;
+      const [data,setData]=React.useState(null), [error,setError]=React.useState(''), [revision,reload]=React.useState(0);
+      React.useEffect(()=>{
+        let live=true;
+        setData(null);setError('');
+        call('get').then(value=>{if(live)setData(value);},err=>{if(live)setError(err.message);});
+        return ()=>{live=false;};
+      },[call,revision]);
+      const refresh=h('button',{type:'button',onClick:()=>reload(n=>n+1)},t('刷新','Refresh'));
+      if(error)return h('div',{role:'alert'},error,refresh);
+      if(!data)return h('div',{role:'status'},t('读取诊断中…','Loading diagnostics…'));
+      const {gate:g,runs,counts:c}=data;
+      const time=value=>value?new Date(value).toLocaleString():t('暂无','None');
+      const reasons={
+        disabled:t('自动整理未开启','Automatic Dream is off'), 'too-few':t('可整理的记忆不足 2 条','Fewer than two eligible memories'),
+        lease:t('正在整理','Running'), 'retry-later':t('失败后冷却中','Waiting to retry'), pending:t('等待确认旧建议','Pending confirmation'),
+        'too-soon':t('未达到最小间隔','Minimum interval not reached'), 'no-change':t('没有待整理的变化','No changes to process'),
+        'few-sessions':t('新会话数量不足','Not enough new sessions'),policy:t('隐私模式已阻止','Blocked by privacy policy'),
+        adaptive:t('自适应策略暂缓整理','Deferred by adaptive policy'), awaiting:t('等待上次唤醒响应','Awaiting last delivery'),
+        removed:t('任务已删除，请在设置中恢复','Task removed; restore in settings'),budget:t('项目或全局额度不足，按 UTC 日重置。请检查「隐私与预算」。','Check project and profile limits in Privacy & limits. Daily caps reset at UTC midnight.'),
+        eligible:t('满足事件门槛，等待业务轮次检查','Eligible at the next business turn check'),unavailable:t('暂时无法检查调度','Schedule unavailable')
+      };
+      const statuses={committed:'已应用',confirmed:'已确认',suppressed:'已拦截','no-change':'无变化',pending:'待确认',failed:'失败',
+        incomplete:'未完成','partially-applied':'部分应用','all-dropped':'全部跳过',declined:'已拒绝',expired:'已过期',undone:'已撤销',other:'其他'};
+      const row=(label,value)=>h('div',{key:label,style:{display:'flex',justifyContent:'space-between',gap:8,flexWrap:'wrap'}},h('span',null,label),h('strong',null,value));
+      return h(React.Fragment,null,
+        h('fieldset',null,h('legend',null,t('项目整理 · Dream','Project Dream')),
+          h('div',{className:'am-bar'},h('strong',null,reasons[g?.reason]??reasons.unavailable),refresh),
+          row(t('可整理记忆','Eligible memories'),data.active),row(t('累计变更事件','Change events'),data.changes),
+          g&&row(t('新会话 / 门槛','New sessions / required'),`${g.fresh??'—'} / ${g.minSessions}`),
+          row(t('上次整理','Last attempt'),time(data.lastAttempt)),row(t('上次生效','Last applied'),time(data.lastApplied)),
+          g&&row(t('最小间隔','Minimum interval'),`${g.minHours} h`),
+          g?.reason==='too-soon'&&row(t('间隔到期','Interval ends'),time(g.earliest)),
+          g&&row(t('下次定时唤醒','Next scheduled wake-up'),time(g.next)),
+          g&&h('small',null,t(`首次整理后，累计 ${g.batch} 次增删或有未完成批次可替代会话数要求。会话统计缓存最多 10 分钟。`,`After the first run, ${g.batch} insert/delete events or an unfinished batch can replace the session threshold. Counts may lag by 10 min.`))),
+        h('fieldset',null,h('legend',null,t('近 7 个 UTC 日 · 本项目','Project · last 7 UTC days')),
+          h('small',null,t('自启用统计起，仅含计数，不回读对话。维护结果只计项目范围。','Counters since instrumentation began, without reading old messages. Write outcomes cover project memory only.')),
+          row(t('分类 / 二次判断','Classified / reviewed'),`${c.classified??0} / ${c.review??0}`),
+          row(t('维护意图 / 请求确认','Maintain / confirmation'),`${c.maintain??0} / ${c.confirm??0}`),
+          row(t('新增 / 更新','Saved / updated'),`${c.saved??0} / ${c.updated??0}`),
+          row(t('跳过 / 失败','Skipped / failed'),`${c.skipped??0} / ${c.failed??0}`),
+          row(t('召回命中 / 评分批次','Hits / scored batches'),`${c.hit??0} / ${c.recall??0}`),
+          h('details',null,h('summary',null,t('分类和维护原因','Classification and write reasons')),
+            ...Object.entries({insufficient_signal:t('信号不足','Insufficient signal'),dependent_assent:t('仅附和','Dependent assent'),below_threshold:t('低于阈值','Below threshold'),unavailable:t('分类不可用','Classifier unavailable'),'no-evidence':t('证据不足','Missing evidence'),duplicate:t('重复','Duplicate')}).map(([key,label])=>row(label,c[key]??0)))),
+        h('fieldset',null,h('legend',null,t('最近 10 次整理','Last 10 Dream runs')),
+          !runs.length&&h('p',null,t('暂无整理记录。','No runs yet.')),
+          ...runs.map((run,i)=>h('article',{key:i,style:{paddingBlock:8}},
+            row(time(run.startedAt),lang==='zh'?statuses[run.status]:run.status),
+            h('small',null,run.trigger==='manual'?t('手动','Manual'):run.trigger==='event'?t('业务轮次触发','Business turn'):t('任务投递','Task delivery'),run.undone?t(' · 已撤销',' · Undone'):''),
+            row(t('生效 / 提议','Applied / proposed'),`${run.applied} / ${run.total}`),
+            run.guards.constraint>0&&row(t('约束措辞受保护','Protected constraint'),run.guards.constraint),
+            run.guards.literal>0&&row(t('数字、路径或代码变化','Changed number, path or code'),run.guards.literal),
+            run.guards.unread>0&&row(t('未核对原文','Not inspected'),run.guards.unread),
+            run.guards.unknown>0&&row(t('保护拦截，未细分','Unspecified protection'),run.guards.unknown),
+            run.retries>0&&row(t('重新提交','Resubmissions'),run.retries),
+            run.unresolved>0&&row(t('未解决','Unresolved'),run.unresolved)))));
     }
     // END memory center
     function Page({ t, call, open, current }) {

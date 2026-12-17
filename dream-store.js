@@ -26,7 +26,9 @@ export function installDreamTracking(db) {
     CREATE TABLE IF NOT EXISTS dream_suppressions (fingerprint TEXT PRIMARY KEY, until INTEGER NOT NULL);`);
   if (!db.prepare('PRAGMA table_info(dream_state)').all().some(c => c.name === 'more_pending')) db.exec('ALTER TABLE dream_state ADD COLUMN more_pending INTEGER NOT NULL DEFAULT 0');
   // Tables created before acknowledgements existed gain the column in place.
-  if (!db.prepare('PRAGMA table_info(dream_runs)').all().some(c => c.name === 'acknowledged')) db.exec('ALTER TABLE dream_runs ADD COLUMN acknowledged INTEGER');
+  const columns = db.prepare('PRAGMA table_info(dream_runs)').all();
+  if (!columns.some(c => c.name === 'acknowledged')) db.exec('ALTER TABLE dream_runs ADD COLUMN acknowledged INTEGER');
+  if (!columns.some(c => c.name === 'review')) db.exec('ALTER TABLE dream_runs ADD COLUMN review TEXT');
   ensureCreatedAt(db);
 }
 
@@ -36,8 +38,10 @@ export function readState(db) {
   const now = Date.now();
   let active = has(db, 'notes') ? db.prepare('SELECT COUNT(*) AS n FROM notes').get().n : 0;
   for (const m of visibleRows(db).values()) if (protectedMeta(m,now)) active--;
-  const pendingUntil = has(db, 'dream_runs') ? db.prepare("SELECT MAX(expires_at) AS until FROM dream_runs WHERE status = 'pending'").get().until : null;
-  return { morePending: !!row?.more_pending, pendingUntil, lastDreamAt: row?.last_dream_at ?? null, lastStatus: row?.last_status ?? null, retryAfter: row?.retry_after ?? null,
+  const timing = has(db, 'dream_runs') && db.prepare(`SELECT MAX(CASE WHEN status='pending' THEN expires_at END) AS pendingUntil,
+    MAX(CASE WHEN status IN ('committed','partially-applied','confirmed') THEN finished_at END) AS lastAppliedAt FROM dream_runs`).get();
+  return { morePending: !!row?.more_pending, pendingUntil: timing?.pendingUntil ?? null, lastAppliedAt: timing?.lastAppliedAt ?? null,
+    lastDreamAt: row?.last_dream_at ?? null, lastStatus: row?.last_status ?? null, retryAfter: row?.retry_after ?? null,
     changesSince: row ? row.changes_since : active, leaseOwner: row?.lease_owner ?? null, leaseUntil: row?.lease_until ?? null, active };
 }
 
@@ -286,21 +290,34 @@ export function restoreOrigins(db, runId, targets) {
 }
 
 export function newRunId() { return 'd_' + randomBytes(8).toString('hex'); }
+// Review metadata is informational, never a queue of executable operations.
+// Keep only target revisions and guard codes, not earlier candidate texts.
+export function unresolvedOf(operations) {
+  return operations.filter(o => o.state === 'dropped' && o.reason === 'sensitive').map(o => ({
+    op: o.op, targets: o.targets.map(({ id, version }) => ({ id, version })),
+    reason: 'sensitive', guard: o.guard ?? 'unknown', attempts: 1,
+  }));
+}
 export function saveRun(db, run) {
   installDreamTracking(db);
-  db.prepare(`INSERT INTO dream_runs (id, scope, session_id, trigger, started_at, finished_at, status, provider, model, summary, operations, expires_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET finished_at = excluded.finished_at, status = excluded.status,
-    summary = excluded.summary, operations = excluded.operations, expires_at = excluded.expires_at`)
+  const review = { unresolved: run.unresolved ?? unresolvedOf(run.operations ?? []), resubmissions: run.resubmissions ?? 0 };
+  db.prepare(`INSERT INTO dream_runs (id, scope, session_id, trigger, started_at, finished_at, status, provider, model, summary, operations, expires_at, review)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET finished_at = excluded.finished_at, status = excluded.status,
+    summary = excluded.summary, operations = excluded.operations, expires_at = excluded.expires_at, review = excluded.review`)
     .run(run.id, run.scope, run.sessionId, run.trigger, run.startedAt, run.finishedAt ?? null, run.status, run.provider ?? null, run.model ?? null,
-      run.summary ?? null, JSON.stringify(run.operations ?? []), run.expiresAt ?? null);
+      run.summary ?? null, JSON.stringify(run.operations ?? []), run.expiresAt ?? null, JSON.stringify(review));
 }
 export function readRun(db, id) {
   if (!has(db, 'dream_runs')) return null;
   const r = db.prepare('SELECT * FROM dream_runs WHERE id = ?').get(id);
   return r ? rowToRun(r) : null;
 }
-const rowToRun = r => ({ id: r.id, scope: r.scope, sessionId: r.session_id, trigger: r.trigger, startedAt: r.started_at, finishedAt: r.finished_at,
-  status: r.status, provider: r.provider, model: r.model, summary: r.summary, operations: parse(r.operations, []), expiresAt: r.expires_at, undoneAt: r.undone_at, acknowledged: r.acknowledged === 1 });
+function rowToRun(r) {
+  const operations = parse(r.operations, []), review = parse(r.review, null);
+  return { id: r.id, scope: r.scope, sessionId: r.session_id, trigger: r.trigger, startedAt: r.started_at, finishedAt: r.finished_at,
+    status: r.status, provider: r.provider, model: r.model, summary: r.summary, operations, expiresAt: r.expires_at, undoneAt: r.undone_at, acknowledged: r.acknowledged === 1,
+    unresolved: review?.unresolved ?? unresolvedOf(operations), resubmissions: review?.resubmissions ?? 0 };
+}
 export function listRuns(db, limit = 20) {
   if (!has(db, 'dream_runs')) return [];
   return db.prepare('SELECT * FROM dream_runs ORDER BY started_at DESC LIMIT ?').all(limit).map(rowToRun);

@@ -79,6 +79,50 @@ test('reconcile keeps one paused task per partition with enough memories and non
   assert.deepEqual(f.lines.filter(l => l.includes('task-created')).length, 2);
 });
 
+test('change batches replace only the session threshold after a first Dream',()=>{
+  const config={enabled:true,minHours:24,minSessions:5};
+  const check=patch=>triggerGate({state:{active:3,lastDreamAt:1,changesSince:5,...patch},config,now:25*hour,sessions:0});
+  assert.ok(check({}).ok);assert.ok(check({morePending:true,changesSince:0}).ok);
+  assert.equal(check({lastDreamAt:null}).reason,'few-sessions');
+  assert.equal(check({changesSince:4}).reason,'few-sessions');
+  assert.equal(check({lastDreamAt:2*hour}).reason,'too-soon');
+  assert.equal(check({retryAfter:26*hour}).reason,'retry-later');
+});
+
+test('diagnostics do not dispatch; archived activity needs evidence; reflection is independent',async t=>{
+  const f=fixture(t);const calls=[];
+  const services={workspaceRegistry:{archivedSessionIds:['active','empty','child']},schedule:f.schedule,
+    sessionPersistence:{list:async()=>['active','empty','child','ordinary'].map(id=>({header:{id,cwd:f.cwd,createdAt:1,delegationDepth:id==='child'?1:0}}))}};
+  const features={diagnostics:{activity:()=>id=>id!=='empty'},reflection:{review:async(...args)=>calls.push(args)},
+    policy:{mode:()=> 'standard',shouldDream:()=>true,remaining:()=>true}};
+  let enabled=false;
+  const scheduler=createDreamScheduler({get:name=>services[name]}, {features,store:f.store,
+    readConfig:async()=>({config:{enabled,minHours:24,minSessions:2},tasks:{}})});
+  const session={id:'ordinary',header:{cwd:f.cwd}};
+  await scheduler.maybeTrigger(session);await scheduler.maybeTrigger(session);
+  assert.equal(calls.length,1);assert.equal(calls[0][0],f.key);assert.equal(calls[0][1].automatic,true);
+  enabled=true;
+  const check=()=>scheduler.diagnose(f.key,{active:3,lastDreamAt:null},session);
+  assert.equal((await check()).fresh,2);assert.equal((await check()).reason,'eligible');
+  features.policy.remaining=()=>false;
+  assert.equal((await check()).reason,'budget');assert.deepEqual(f.schedule.calls,[]);
+});
+
+test('only the exact receipt and partition identify a business-turn wake-up',async t=>{
+  const f=fixture(t,{sessions:[['one',1],['two',2]]});
+  save(f.store,f.key,'First project memory.');save(f.store,f.key,'Second project memory.');
+  await f.scheduler.reconcile();
+  const task=[...f.schedule.tasks.values()][0];
+  task.lastDelivery={messageId:'exact-receipt'};
+  task.scheduledAt='2027-01-03T20:00:00Z';
+  await f.scheduler.maybeTrigger({id:'one',header:{cwd:f.cwd}});
+  assert.equal(f.scheduler.source('system','exact-receipt'),'schedule');
+  assert.equal(f.scheduler.source(f.key,'different'),'schedule');
+  assert.equal(f.scheduler.source(f.key,'exact-receipt'),'event');
+  assert.equal(f.scheduler.source(f.key,'exact-receipt'),'schedule');
+  assert.equal((await f.scheduler.diagnose(f.key,{active:2,lastDreamAt:null})).next,task.scheduledAt);
+});
+
 test('a task deleted on the Automation page is not recreated until it is restored in the settings', async t => {
   const f = fixture(t, { config: { enabled: false } });
   save(f.store, f.key, 'First memory text.'); save(f.store, f.key, 'Second memory text.');

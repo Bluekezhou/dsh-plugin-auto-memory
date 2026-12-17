@@ -126,7 +126,7 @@ export function createScopedReader({store,ranker,optionsFor,signal,features}){
     if(!rows.length)return [];
     const bounded=callerSignal?AbortSignal.any([signal,callerSignal]):signal;
     const opts=await optionsFor('JEV');
-    if(bounded.aborted || (policy && (['local','paused'].includes(policy.mode(session)) || !policy.reserve('recall'))))return [];
+    if(bounded.aborted || (policy && (['local','paused'].includes(policy.mode(session)) || !policy.reserve('recall',keys.project))))return [];
     const hits=await ranker(rows.slice(0,60),query,{...opts,signal:bounded,adaptive:true,reserve:rows.slice(60),onScores});
     if(bounded.aborted||!Array.isArray(hits))return [];
     if(features){

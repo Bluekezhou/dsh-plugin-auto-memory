@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { validate } from '../proposal.js';
-import { resolvedTier, isMemoryIntentBlocked } from '../intent-jev.js';
+import { resolvedTier, isMemoryIntentBlocked, projectReview } from '../intent-jev.js';
 import { recallCandidates } from '../scoped-reader.js';
 import { validateDream } from '../dream-proposal.js';
 import { fingerprint } from '../dream-store.js';
@@ -16,7 +16,9 @@ const predict = {
     });
     return result.ok ? result.value.action : result.check;
   },
-  scope({ scores:[session, project, system, unspecified] }) {
+  scope({ scores, first, second }) {
+    if (first) return projectReview(first, second);
+    const [session, project, system, unspecified] = scores;
     const tier = resolvedTier({ session, project, system, unspecified });
     return tier ? `${tier.scope}:${tier.scopeSource}` : 'clarify';
   },

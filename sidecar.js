@@ -58,7 +58,9 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
     if(!alive())return true;
     let readerFailure,stats,code;
     // stats: elapsedMs/steps/calls of the last extraction; code: the diagnostic of a failed one.
-    const analysis=(outcome,reason,extraction)=>{try {onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(reason==='no-evidence' && readerFailure && {readerFailure}),...(extraction && {extraction}),...(outcome!=='inspecting' && stats),...(outcome==='failed' && code && {code})});}catch{/* optional */}};
+    const analysis=(outcome,reason,extraction)=>{try {
+      if(scope==='project' && outcome!=='inspecting')features?.diagnostics?.record(projectKey,[outcome,reason]);
+      onAnalysis?.({mid,stage:'maintain',path:'semantic',outcome,scope,...(reason && {reason}),...(reason==='no-evidence' && readerFailure && {readerFailure}),...(extraction && {extraction}),...(outcome!=='inspecting' && stats),...(outcome==='failed' && code && {code})});}catch{/* optional */}};
     const receipt=async(text,outcome='failed',reason,options,extraction)=>{if(!alive())return false;analysis(outcome,reason,extraction);if(silent)return true;try{await deliver(session,replyId,`【${scopes[scope]}范围】${text}`,options);return true;}catch{ctx.logger?.warn('Memory receipt could not be delivered.');return false;}};
     if(!isSafe(input)){await receipt('未保存：这条记忆请求未通过内容筛查。','failed','policy-blocked');return true;}
     // A new request invalidates the previous automatic worker. Do not let a
@@ -144,7 +146,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         taskSignal.throwIfAborted();analysis('inspecting');
         let extraction;
         stats=undefined;code=undefined;
-        if(features && (['local','paused'].includes(features.policy.mode(session)) || !features.policy.reserve('maintain'))){
+        if(features && (['local','paused'].includes(features.policy.mode(session)) || !features.policy.reserve('maintain',projectKey))){
           await receipt('未保存：当前隐私模式或每日记忆预算不允许提取。','failed','policy-blocked');return true;
         }
         // Only this admitted human message may support a passive project write.

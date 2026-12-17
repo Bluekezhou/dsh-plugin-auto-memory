@@ -73,6 +73,7 @@ export async function apply(ctx) {
   if(reader){registerQueryMemory(ctx,reader.lookup,reader.listProject);await installRestore(ctx,reader.readPinned,reader.snapshot);}
   const dreamOptions={features,store:storage.store,listKeys:storage.listKeys,readConfig:()=>readDreamSettings(ctx),modifyConfig:change=>modifyDreamSettings(ctx,change)};
   const scheduler=installDreamScheduler(ctx,dreamOptions);
+  features.diagnostics.attach(scheduler);
   installDreamWeb(ctx,{...dreamOptions,scheduler,dream});
 }
 
@@ -94,7 +95,8 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
   const classify=(args,session,event)=>{
     const current=mode(session);
     if(['local','paused'].includes(current)||(current==='explicit'&&!args.addressed))return {action:'none'};
-    if(features && !features.policy.reserve('intent'))return {action:'unavailable'};
+    const project=scopeKeys(session)?.project;
+    if(features && !features.policy.reserve('intent',project))return {action:'unavailable'};
     if (current==='standard' && !args.addressed) {
       const key=scopeKeys(session)?.session;
       try {
@@ -102,8 +104,22 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
         if(memos?.length) args={...args,activeMemos:memos};
       } catch(error) { warn(error,'memo-context'); } // optional; explicit requests still need a failure receipt
     }
-    const observe=data=>{if(event && data.stage==='route' && data.mid===event.data?.id)routes.set(event,data);return analysis(data);};
-    return createIntentRouter({optionsFor,signal:stop.signal,analysis:observe,classifier:sidecarOptions?.classifyIntent})(args);
+    const observe=data=>{
+      if(event && data.stage==='route' && data.mid===event.data?.id){
+        routes.set(event,data);
+        if(project && !stop.signal.aborted && mode(session)===current && data.action!=='no-store' && data.reason!=='private')
+          features?.diagnostics?.record(project,[data.outcome,data.action==='confirm-maintenance'?'confirm':data.action,data.reason],session.id);
+      }
+      return analysis(data);
+    };
+    const reserveReview=()=>{
+      if(!project || current!=='standard' || mode(session)!=='standard' || stop.signal.aborted ||
+          ctx.get?.('agents')?.get(session.id)?.session!==session || ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(session.id) ||
+          !features?.policy.reserve('intent',project))return false;
+      features.diagnostics?.record(project,['review']);
+      return true;
+    };
+    return createIntentRouter({optionsFor:async kind=>({...await optionsFor(kind),reserveReview}),signal:stop.signal,analysis:observe,classifier:sidecarOptions?.classifyIntent})(args);
   };
   const forget=createForgetDialog({...createForgetStore(store),classify,onAnalysis:analysis,deliver,taskUI:sidecarOptions.taskUI,signal:stop.signal,
     contextOf:(session,event)=>collector.latestAssistant(session,event.seq),
@@ -227,6 +243,7 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
       const hits=await reader.recall(session,query,{signal:payload.signal,excludeIds:users.map(m=>m.id),onScores:value=>{scores=value;}});
       if(noCapture.has(session)||['local','paused'].includes(mode(session)))return decision;
       if(features && scores.length && !payload.signal?.aborted && !stop.signal.aborted){
+        features.diagnostics?.record(scopeKeys(session).project,hits.length?['recall','hit']:['recall']);
         try{features.feedback.record(session,hits,scores);}catch(error){warn(error,'feedback');}
       }
       if(!hits.length||payload.signal?.aborted||stop.signal.aborted)return decision;

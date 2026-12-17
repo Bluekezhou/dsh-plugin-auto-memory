@@ -2,6 +2,7 @@ import {DREAM_PRESET, scopeKeys} from './scopes.js';
 import {HttpError, checkWrite, reply} from './task-web.js';
 import {createFeature as library} from './library/index.js';
 import {createFeature as workspaces} from './workspaces/index.js';
+import {createFeature as diagnostics} from './workspaces/diagnostics.js';
 import {createFeature as policy} from './policy/index.js';
 import {createFeature as feedback} from './feedback/index.js';
 import {createFeature as reflection} from './reflection/index.js';
@@ -16,7 +17,7 @@ const validId = v => typeof v === 'string' && v.length > 0 && v.length <= 256 &&
 export function createCenter(ctx, storage, optionsFor, now = Date.now) {
   const features = Object.create(null);
   const env = {ctx, store:storage.store, listKeys:storage.listKeys, features, optionsFor, now};
-  for (const [name, create] of Object.entries({library,workspaces,policy,feedback,reflection,transfer,evaluation})) features[name] = create(env);
+  for (const [name, create] of Object.entries({library,workspaces,policy,feedback,reflection,transfer,evaluation,diagnostics})) features[name] = create(env);
   return features;
 }
 

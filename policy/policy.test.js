@@ -20,6 +20,28 @@ function fixture(t) {
   return { feature, db, session, call, env, advance: ms => { time += ms; } };
 }
 
+test('project budget combines with profile limits atomically, survives old clients and rolls over in UTC',async t=>{
+  const {feature,session,advance,env}=fixture(t);
+  const a='a'.repeat(64), b='b'.repeat(64);
+  const call=(action,input={})=>feature.handle(action,input,{session,keys:{project:a}});
+  const state=await call('get');state.settings.limits.total=3;
+  assert.ok((await call('save',{...state,projectLimit:-1})).error);
+  const saved=await call('save',{...state,projectLimit:1});
+  assert.equal(saved.projectUsed,0);
+  assert.equal(feature.reserve('intent',a),true);
+  assert.equal(feature.remaining('dream',a),false);
+  assert.equal(createFeature(env).reserve('reflection',a),false);
+  assert.equal(feature.reserve('dream','system'),true);
+  assert.equal(feature.reserve('recall',b),true);
+  assert.equal(feature.reserve('maintain',b),false);
+  const old=await call('get');delete old.projectLimit;
+  const kept=await call('save',old);
+  assert.equal(kept.projectLimit,1);assert.equal(kept.projectUsed,1);assert.equal(kept.total,3);
+  advance(2000);assert.equal(feature.remaining('dream',a),true);
+  assert.equal((await call('get')).projectUsed,0);
+  assert.equal(feature.reserve('dream',a),true);
+});
+
 test('legacy or absent database preserves defaults, invalid session fails closed', async t => {
   const { feature, session, env, call } = fixture(t);
   const absent = createFeature({ ...env, store: () => undefined });

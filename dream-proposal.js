@@ -4,7 +4,7 @@ import { normalize } from './curated-store.js';
 import { LIMITS, noteIssue, validTags } from './proposal.js';
 import { fingerprint, legacyFingerprint } from './dream-store.js';
 
-export const DREAM_LIMITS = Object.freeze({ operations: 12, mergeMin: 2, mergeMax: 6, summaryMax: 400, rejections: 3 });
+export const DREAM_LIMITS = Object.freeze({ operations: 12, mergeMin: 2, mergeMax: 6, summaryMax: 400, rejections: 3, resubmissions: 2 });
 export const dreamLimitsText = `operations: at most ${DREAM_LIMITS.operations}; every memory id may be a target of only one operation and a memory named in "by" may not be a target; ` +
   `merge: ${DREAM_LIMITS.mergeMin}-${DREAM_LIMITS.mergeMax} writable model summaries; rewrite: one writable model summary; retire: one writable memory; ` +
   `Only in a system Dream: promote a general preference, or reinforce a writable system note named in by with new evidence. Cite every project target: 3 independent projects and sessions or one explicitlyGlobal quote. Leave projects intact. Demote a prior promotion using retire reason project-only. No permissions, local details, unresolved conflicts or implicit grants. ` +
@@ -49,13 +49,21 @@ const fields = (o, allowed) => o && typeof o === 'object' && !Array.isArray(o) &
 // negation may have moved to a different clause. Tag-only edits need no review.
 const guarded = /禁止|不|仅|必须|除非|只有|不得|先确认|授权|允许|权限|例外|无需|严禁|请勿|切勿|\b(?:not|never|no|only|unless|except|must|require[sd]?|forbid\w*|allow\w*|permission|approval|authorized?|cannot)\b|n['’]t\b/iu;
 const literals = text => (text.match(/`[^`]+`|(?:[A-Za-z]:)?[/\\][\w./\\-]+|\d+(?:\.\d+)*/gu) ?? []).sort();
-function needsReview(op) {
-  if (op.op === 'retire') return op.reason === 'stale';
+// Prove a narrow equivalence, not merely equal sets of guard words: moving a
+// negation or swapping the subjects of a permission can invert its meaning.
+// Only remove exact adjacent duplicate sentences; don't parse quotes/code.
+function deduplicate(text) {
+  if (/[`"'“”‘’「」『』《》\r\n]/u.test(text)) return text;
+  const parts = text.split(/(?<=。)/u);
+  return parts.filter((s, i) => s !== parts[i - 1]).join('');
+}
+function reviewReason(op) {
   const before = op.targets.map(t => t.text).join('\n');
-  if (before === op.text) return false;
-  if (guarded.test(before) || guarded.test(op.text)) return true;
+  if (before === op.text) return null;
   const after = op.reason === 'absolute-date' ? op.text.replace(datePattern, '') : op.text;
-  return JSON.stringify(literals(before)) !== JSON.stringify(literals(after));
+  if (JSON.stringify(literals(before)) !== JSON.stringify(literals(after))) return 'literal';
+  if (op.op === 'rewrite' && op.reason === 'tighten' && deduplicate(before) === op.text) return null;
+  return guarded.test(before) || guarded.test(op.text) ? 'constraint' : null;
 }
 
 /**
@@ -146,11 +154,13 @@ export function validateDream(args, ctx) {
     }
     a.targets.forEach(id => targeted.add(id));
     // Never weaken a constraint merely because confirmation dialogs are off.
-    const sensitive=!systemPromote && (a.op==='retire'
-      ? (a.reason==='stale' && (!opened.has(a.targets[0]) || guarded.test(targets[0].text))) ||
-        (a.by && guarded.test(targets[0].text) && normalize(targets[0].text)!==normalize(notes.get(a.by).text))
-      : needsReview(op));
-    if(sensitive){dropped.push({...op,state:'dropped',reason:'sensitive'});continue;}
+    let guard;
+    if (a.op === 'retire') {
+      if (a.reason === 'stale' && !opened.has(a.targets[0])) guard = 'unread';
+      else if (guarded.test(targets[0].text) && (a.reason === 'stale' ||
+        (a.by && normalize(targets[0].text) !== normalize(notes.get(a.by).text)))) guard = 'constraint';
+    } else if (!systemPromote) guard = reviewReason(op);
+    if (guard) { dropped.push({ ...op, state: 'dropped', reason: 'sensitive', guard }); continue; }
     op.pending=false;
     op.fingerprint = fingerprint(op);
     if (suppressed.has(op.fingerprint) || (op.op==='promote' && suppressed.has(legacyFingerprint(op)))) { dropped.push({ ...op, state: 'dropped', reason: 'declined-before' }); continue; }

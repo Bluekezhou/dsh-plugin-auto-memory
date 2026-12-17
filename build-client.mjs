@@ -1,7 +1,7 @@
 import {readFileSync,writeFileSync} from 'node:fs';
 const file = path => new URL(path,import.meta.url);
 const read = path => readFileSync(file(path),'utf8');
-const modules = ['center','library','workspaces','policy','reflection','feedback','transfer','evaluation'];
+const modules = ['center','library','workspaces','policy','reflection','feedback','transfer','evaluation','diagnostics'];
 const code = modules.map(name => `// ui/${name}.js\n${read(`ui/${name}.js`).trimEnd()}`).join('\n\n');
 const marker = '    // BEGIN memory center (generated: node build-client.mjs)';
 const end = '    // END memory center';

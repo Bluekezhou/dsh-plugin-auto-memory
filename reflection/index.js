@@ -8,6 +8,12 @@ import {jevTransport} from '../jev.js';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
 const ttl = 14 * 86400000;
+const interval = 12 * 3600000;
+// This is only a scheduling hint. JEV still has to verify a cross-session correction.
+const correction = /以后不要|改为|纠正|之前.{0,20}(?:取消|不对|错误)|不是这样|\b(?:correction|instead of|no longer)\b/iu;
+const extension = `
+  CREATE TABLE IF NOT EXISTS reflection_auto (id INTEGER PRIMARY KEY, since INTEGER NOT NULL, last_at INTEGER, through INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS reflection_support (fingerprint TEXT NOT NULL, signal INTEGER NOT NULL, PRIMARY KEY(fingerprint,signal));`;
 const schema = `
   CREATE TABLE IF NOT EXISTS reflection_config (id INTEGER PRIMARY KEY, since INTEGER, revision TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS reflection_cursor (sid TEXT PRIMARY KEY, seq INTEGER NOT NULL, floor INTEGER NOT NULL);
@@ -17,6 +23,10 @@ const schema = `
     first INTEGER NOT NULL, second INTEGER UNIQUE NOT NULL, fingerprint TEXT UNIQUE NOT NULL);
   CREATE TABLE IF NOT EXISTS reflection_skip (fingerprint TEXT PRIMARY KEY, until INTEGER NOT NULL);`;
 const disabled = {since:null, revision:'off'};
+function automaticConfig(db) {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reflection_auto'").get())
+    return db.prepare('SELECT * FROM reflection_auto WHERE id=1').get();
+}
 function config(db) {
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reflection_config'").get())
     return db.prepare('SELECT since,revision FROM reflection_config WHERE id=1').get() ?? disabled;
@@ -85,68 +95,100 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
     });
   }
   function prune(db) {
+    db.exec(extension);
     db.prepare(`DELETE FROM reflection_signal WHERE observed<=? OR id NOT IN
       (SELECT id FROM reflection_signal ORDER BY id DESC LIMIT 96)`).run(now()-ttl);
     db.exec(`DELETE FROM reflection_pending WHERE first NOT IN (SELECT id FROM reflection_signal)
       OR second NOT IN (SELECT id FROM reflection_signal)`);
     db.prepare('DELETE FROM reflection_skip WHERE until<=?').run(now());
+    db.exec(`DELETE FROM reflection_support WHERE signal NOT IN (SELECT id FROM reflection_signal)
+      OR fingerprint NOT IN (SELECT fingerprint FROM reflection_pending)`);
   }
   // Recheck at selection, immediately before egress, after the network wait and at confirmation.
   function current(db) {
     prune(db);
     const blocked = retiredTexts(db);
-    for (const note of snapshot(db,{write:false})) {
-      if (!features.library.visible(db,note)) blocked.add(normalize(note.text));
-    }
+    // Never offer a normalized duplicate, including archived or hidden notes.
+    for (const note of snapshot(db,{write:false})) blocked.add(normalize(note.text));
     const rows = new Map();
+    const allowed = new Map();
     for (const r of db.prepare('SELECT * FROM reflection_signal ORDER BY id').all()) {
+      if (!allowed.has(r.sid)) allowed.set(r.sid,features.policy.mode({id:r.sid})==='standard');
       if (archived(r.sid) || !safe(r.text) || sha(r.text)!==r.digest || blocked.has(normalize(r.text)))
         db.prepare('DELETE FROM reflection_signal WHERE id=?').run(r.id);
-      else rows.set(r.id,r);
+      else if (allowed.get(r.sid)) rows.set(r.id,r);
     }
     prune(db);
     return rows;
   }
-  function batch(db) {
+  function evidence(db,rows,item) {
+    const refs=[rows.get(item.first),rows.get(item.second)];
+    for(const {signal} of db.prepare('SELECT signal FROM reflection_support WHERE fingerprint=? ORDER BY signal').all(item.fingerprint)) {
+      const r=rows.get(signal);
+      if(r && !refs.some(other=>other.sid===r.sid))refs.push(r);
+      if(refs.length===4)break;
+    }
+    return refs;
+  }
+  // Binding the token to the reviewed evidence prevents confirmation of unseen additions.
+  const receipt=(item,refs)=>sha(JSON.stringify([item.token, ...refs.map(r=>[r.id,r.digest])]));
+  function batch(db,automatic,claim=false) {
+    const gate=automatic && automaticConfig(db);
+    if (automatic && (!gate || (gate.last_at!=null && now()-gate.last_at<interval))) return [];
     prune(db);
     if (!db.prepare(`SELECT 1 FROM reflection_signal late WHERE checked=0 AND EXISTS
       (SELECT 1 FROM reflection_signal early WHERE early.id<late.id AND early.sid<>late.sid) LIMIT 1`).get()) return [];
-    const allowed = new Map();
-    const usable = ({sid}) => {
-      if (!allowed.has(sid)) allowed.set(sid,features.policy.mode({id:sid})==='standard');
-      return allowed.get(sid);
-    };
-    const rows = [...current(db).values()];
+    const live=current(db);
+    const rows = [...live.values()].filter(row=>!automatic || row.observed>gate.since);
     const pairs = [];
-    const skip = db.prepare('SELECT 1 FROM reflection_skip WHERE fingerprint=? UNION SELECT 1 FROM reflection_pending WHERE fingerprint=?');
-    const candidates = rows.filter(row => !skip.get(fingerprint(row),fingerprint(row)));
-    for (const newer of candidates) {
-      if (newer.checked) continue;
-      const previous = candidates.filter(r => r.id<newer.id && r.sid!==newer.sid).slice(-4).filter(usable);
-      if (!previous.length || !usable(newer)) continue;
-      if (pairs.length + previous.length > 4) break;
-      for (const older of previous) pairs.push([older,newer]);
+    const skip = db.prepare('SELECT 1 FROM reflection_skip WHERE fingerprint=?');
+    const pending=new Map(db.prepare('SELECT * FROM reflection_pending').all().map(p=>[p.fingerprint,
+      live.has(p.first) && live.has(p.second) ? evidence(db,live,p) : null]));
+    const candidates = rows.filter(row => !skip.get(fingerprint(row)));
+    const fresh=candidates.filter(row=>!row.checked);
+    // An admitted window drains over bounded batches. Only fresh, authorized signals
+    // count towards opening another window. Old context alone cannot trigger it.
+    const arrivals=automatic ? fresh.filter(r=>r.id>gate.through) : [];
+    const open=!automatic || arrivals.length>=20 || new Set(arrivals.map(r=>r.sid)).size>=3 || arrivals.some(r=>correction.test(r.text));
+    for (const newer of fresh) {
+      if (!open && newer.id>gate.through) continue;
+      const refs=pending.get(fingerprint(newer));
+      if(refs===null || (refs && (refs.length>=4 || refs.some(r=>r.sid===newer.sid))))continue;
+      // Prefer a matching earlier statement even when a noisy session has
+      // supplied many more recent messages. Only one vote per session.
+      const earlier=candidates.filter(r=>r.id<newer.id && r.sid!==newer.sid).reverse();
+      const exact=earlier.find(r=>fingerprint(r)===fingerprint(newer));
+      const seen=new Set();
+      for (const older of exact ? [exact,...earlier] : earlier) {
+        if(seen.has(older.sid))continue;
+        pairs.push([older,newer]);seen.add(older.sid);
+        if(pairs.length===4)break;
+      }
+      if(pairs.length===4)break;
     }
+    if(automatic && claim && pairs.length)db.prepare('UPDATE reflection_auto SET last_at=?,through=? WHERE id=1')
+      .run(now(),open?Math.max(gate.through,...arrivals.map(r=>r.id)):gate.through);
     return pairs;
   }
-  async function review(key) {
+  async function review(key,{automatic=false,session}={}) {
     if (!project(key) || running.has(key)) return {status:'busy'};
     const {since,revision} = settings(key);
     if (since == null) return {status:'disabled'};
-    const permitted = () => ['standard','explicit'].includes(features.policy.mode()) && Array.isArray(ctx.get?.('workspaceRegistry')?.archivedSessionIds);
+    if(automatic && !store(key,false,automaticConfig))return {status:'disabled'};
+    const permitted = () => features.policy.mode()==='standard' && (!session || (!archived(session.id) && features.policy.mode(session)==='standard')) && Array.isArray(ctx.get?.('workspaceRegistry')?.archivedSessionIds);
     if (!permitted()) return {status:'blocked'};
     const controller = new AbortController();
     running.set(key,controller);
     try {
       const active = db => !controller.signal.aborted && permitted() && config(db).revision===revision;
-      if (!store(key,true,db => active(db) && batch(db).length)) return {status:'empty'};
-      if (await features.policy.reserve('reflection') !== true) return {status:'limited'};
+      if (!store(key,true,db => active(db) && batch(db,automatic).length)) return {status:'empty'};
+      if (await features.policy.reserve('reflection',key) !== true) return {status:'limited'};
       const options = await optionsFor('JEV');
       const signal = options.signal ? AbortSignal.any([controller.signal,options.signal]) : controller.signal;
       const classify = jevTransport({...options,signal},20000);
       const pairs = store(key,true,db => {
         if (!active(db)) return [];
-        const next = batch(db);
+        const next = batch(db,automatic,true);
         // Claim before sending. Even a timeout must not cause automatic resubmission.
         for (const [,row] of next) db.prepare('UPDATE reflection_signal SET checked=1 WHERE id=?').run(row.id);
         return next;
@@ -163,6 +205,12 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
           const matches = Object.keys(kinds).filter(k => scores[`${k}_${i}`]>=.90);
           if (matches.length!==1 || db.prepare('SELECT 1 FROM reflection_skip WHERE fingerprint=?').get(fingerprint(b))) return;
           added += db.prepare('INSERT OR IGNORE INTO reflection_pending VALUES(?,?,?,?,?)').run(randomUUID(),matches[0],a.id,b.id,fingerprint(b)).changes;
+          const item=db.prepare('SELECT * FROM reflection_pending WHERE fingerprint=?').get(fingerprint(b));
+          if(item?.kind!==matches[0] || !rows.has(item.first) || !rows.has(item.second))return;
+          const refs=evidence(db,rows,item);
+          const r=item.second===b.id?a:b;
+          if(refs.length<4 && !refs.some(other=>other.sid===r.sid))
+            db.prepare('INSERT OR IGNORE INTO reflection_support VALUES(?,?)').run(item.fingerprint,r.id);
         });
         return {status:'reviewed',added};
       });
@@ -173,38 +221,55 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
     if (scope!=='project' || !project(key) || key!==keys.project || scopeKeys(session)?.project!==key || archived(session.id))
       return {error:'请在未归档业务会话中选择项目范围。'};
     const cfg = settings(key);
-    if (action==='list' && cfg.since==null) return {...cfg,items:[],count:0};
+    if (action==='list' && cfg.since==null) return {...cfg,automatic:false,items:[],count:0};
     if (input.revision!==cfg.revision && action!=='list') return stale;
     if (action==='configure' && typeof input.enabled==='boolean' && input.enabled!==(cfg.since!=null)) {
       running.get(key)?.abort();
       return store(key,true,db => {
         if (config(db).revision!==cfg.revision) return stale;
-        db.exec(schema);
+        db.exec(schema+extension);
+        db.exec('DELETE FROM reflection_auto; DELETE FROM reflection_support');
         db.exec('DELETE FROM reflection_pending; DELETE FROM reflection_signal; DELETE FROM reflection_cursor; DELETE FROM reflection_skip');
         db.prepare('INSERT OR REPLACE INTO reflection_config VALUES(1,?,?)').run(input.enabled?now():null,randomUUID());
         return {ok:true};
       });
     }
     if (cfg.since==null) return stale;
-    if (action==='review') return features.policy.mode(session)==='standard' ? review(key) : {status:'blocked'};
+    if(action==='configure' && typeof input.automatic==='boolean' && input.enabled===undefined) {
+      running.get(key)?.abort();
+      return store(key,true,db=>{
+        if(config(db).revision!==cfg.revision || Boolean(automaticConfig(db))===input.automatic)return stale;
+        db.exec(extension);
+        if(input.automatic)db.prepare('INSERT INTO reflection_auto VALUES(1,?,NULL,0)').run(now());
+        else db.exec('DELETE FROM reflection_auto');
+        db.prepare('UPDATE reflection_config SET revision=? WHERE id=1').run(randomUUID());
+        return {ok:true};
+      });
+    }
+    if (action==='review') return review(key,{session});
     if (!['list','accept','reject'].includes(action)) return {error:'不支持的操作。'};
     return store(key,true,db => {
       if (config(db).revision!==cfg.revision) return stale;
       const rows = current(db);
-      const pending = db.prepare('SELECT * FROM reflection_pending ORDER BY second DESC').all();
-      if (action==='list') return {...cfg,count:rows.size,items:pending.map(p => ({token:p.token,kind:p.kind,
-        earlier:rows.get(p.first).text,text:rows.get(p.second).text.trim()}))};
-      const item = pending.find(p=>p.token===input.token);
+      const pending = db.prepare('SELECT * FROM reflection_pending ORDER BY second DESC').all().filter(p=>rows.has(p.first) && rows.has(p.second)).map(p=>{
+        const refs=evidence(db,rows,p);
+        return {...p,refs,receipt:receipt(p,refs)};
+      });
+      const gate=automaticConfig(db);
+      if (action==='list') return {...cfg,automatic:!!gate,lastAutomaticAt:gate?.last_at??null,count:rows.size,items:pending.map(p => ({token:p.receipt,kind:p.kind,
+        evidence:p.refs.map(r=>({text:r.text,at:r.observed})),earlier:rows.get(p.first).text,text:rows.get(p.second).text.trim()}))};
+      const item = pending.find(p=>p.receipt===input.token);
       if (!item) return stale;
       const a = rows.get(item.first), b = rows.get(item.second);
       if (a.sid===b.sid || fingerprint(b)!==item.fingerprint || !Object.hasOwn(kinds,item.kind)) return stale;
       let status = 'rejected';
       if (action==='accept') {
         const id = 'reflection-'+item.token;
-        status = applyCurated(db,{action:'save',requestId:id,messageId:id,text:b.text.trim(),tags:['reflection',item.kind],sources:[source(a),source(b)]}).status;
+        status = applyCurated(db,{action:'save',requestId:id,messageId:id,text:b.text.trim(),tags:['reflection',item.kind],sources:item.refs.map(source)}).status;
       }
       db.prepare('INSERT OR REPLACE INTO reflection_skip VALUES(?,?)').run(item.fingerprint,now()+ttl);
       db.prepare('DELETE FROM reflection_pending WHERE token=?').run(item.token);
+      db.prepare('DELETE FROM reflection_support WHERE fingerprint=?').run(item.fingerprint);
       return {status};
     });
   }

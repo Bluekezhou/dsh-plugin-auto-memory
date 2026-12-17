@@ -11,7 +11,7 @@ import {scopeKeys} from './scopes.js';
 import {registerMemory} from './index.js';
 import {applyCurated} from './curated-store.js';
 import {createForgetStore} from './forget-store.js';
-import {dreamSnapshot} from './dream-store.js';
+import {dreamSnapshot,saveRun,readState} from './dream-store.js';
 
 function setup(t,services={}){
   const root=mkdtempSync(join(tmpdir(),'am-center-'));
@@ -44,6 +44,27 @@ function setup(t,services={}){
   }
   return {call,api,session,keys,features,sessions,registry,save,storage,reader,turn,guest:()=>{owner=false;},usage:()=>[intents,recalls]};
 }
+
+test('project diagnostics isolate anonymous counters and omit evidence, ids and previous text',async t=>{
+  const {call,api,storage,features,keys,turn,save}=setup(t);
+  assert.deepEqual((await call('diagnostics','get')).runs,[]);
+  assert.equal((await api('diagnostics','get',{},'system')).status,400);
+  assert.equal((await api('diagnostics','get',{project:keys.project})).status,400);
+  save(keys.project);
+  await turn(1,'这个项目昨天发布时使用了哪个验收代号？');
+  features.diagnostics.record(keys.project,['updated','do-not-disclose']);
+  assert.equal(features.diagnostics.activity(keys.project)('one'),true);
+  const before=storage.store(keys.project,false,db=>readState(db));
+  storage.store(keys.project,true,db=>saveRun(db,{id:'r',scope:'project',sessionId:'do-not-disclose',status:'suppressed',trigger:'schedule',
+    startedAt:10,finishedAt:20,summary:'do-not-disclose',operations:[{op:'rewrite',state:'dropped',reason:'sensitive',text:'do-not-disclose',targets:[{id:'x',version:1}]}]}));
+  const report=await call('diagnostics','get');
+  assert.equal(report.changes,before.changesSince);
+  assert.equal(report.counts.classified,1);assert.equal(report.counts.updated,1);
+  assert.equal(report.runs[0].unresolved,1);assert.equal(report.runs[0].applied,0);
+  assert.equal(report.lastAttempt,10);assert.deepEqual(report.runs[0].guards,{unknown:1});
+  assert.doesNotMatch(JSON.stringify(report),/do-not-disclose|验收代号|sessionId|leaseOwner/);
+  assert.deepEqual((await call('diagnostics','get',{},'project','two')).counts,{});
+});
 
 test('owner admission, CSRF, archive and strict session partition checks precede dispatch',async t=>{
   const {call,api,registry,guest}=setup(t);

@@ -5,7 +5,7 @@ import { isSafe } from './engine.js';
 import {
   acquireLease, applyOperations, expirePending, finishLease, fingerprint, gate, history, holdsLease, listRuns, markUndone, newRunId,
   readRun, readState, restoreOrigins, retiredTexts, retireProduct, saveRun, savePromoted, setDates, dreamSnapshot, canDream,
-  sourcesFor, suppress, suppressed, undated, undoOperations, UNDO_MS,
+  sourcesFor, suppress, suppressed, undated, undoOperations, UNDO_MS, unresolvedOf,
 } from './dream-store.js';
 import { validateDream, dreamHint, dreamLimitsText, DREAM_LIMITS } from './dream-proposal.js';
 import { KEY_PATTERN } from './dream-settings.js';
@@ -45,7 +45,7 @@ const isDreamReminder = m => isReminder(m) && ['system', 'project'].some(scope =
  */
 export function installDream(ctx, { store, listKeys, now = Date.now, log = line => console.info(line), features } = {}) {
   const runs = new Map(); // session id -> the run of its current turn
-  const triggers = new Map(); // session id -> 'schedule' | 'manual' for the open turn
+  const triggers = new Map(); // session id -> trusted reminder id for this turn (manual otherwise)
   const scheduledScopes = new Map();
   const humanTurns = new Set(); // sessions whose open turn carries a message the user typed here
   const seen = new WeakSet(), mine = new Set();
@@ -126,11 +126,17 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
 
   function settle(run, status, extra = {}) {
     if (run.settled) return;
+    // Leaving a protected batch unchanged is a completed review, not a failed
+    // job for the scheduler to wake repeatedly. Preserve concurrent changes.
+    if (run.review) status = 'suppressed';
     run.settled = true; run.status = status;
     try {
       store(run.key, true, db => {
-        finishLease(db, run.id, now(), status);
+        const remaining = run.review ? Math.max(0, readState(db).changesSince - run.snapshotChanges) : undefined;
+        const finished = finishLease(db, run.id, now(), status, remaining);
+        if (finished && run.review && run.scope === 'system') acknowledgeEvidence(db, run.evidenceRevision);
         if (!extra.saved) saveRun(db, { id: run.id, scope: run.scope, sessionId: run.sessionId, trigger: run.trigger, startedAt: run.startedAt, finishedAt: now(), status,
+          unresolved: run.review?.items, resubmissions: run.review?.resubmissions,
           provider: run.provider, model: run.model, summary: extra.summary ?? null, operations: extra.operations ?? [] });
       });
     } catch { /* lease expiry recovers */ }
@@ -148,13 +154,14 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         const key = keyOf(session, scope);
         if (!key) throw Error('This Dream session has no usable project directory.');
         let run = runs.get(session.id);
+        if (run?.review) throw Error(run.settled ? 'Protected review ended. Stop this turn.' : 'Do not reopen the snapshot. Revise only the rejected rewrites or submit an empty list.');
         if (run && (run.settled || run.scope !== scope)) { if (!run.settled) settle(run, 'incomplete'); run = undefined; }
         const policy = features?.policy;
         if (policy && ['local','paused'].includes(policy.mode())) throw Error(GATE_TEXT.policy);
         const budget = policy?.dreamBudget() ?? DREAM_LIMITS.operations;
-        if (!budget || (!run && policy && !reserved.delete(session.id) && !policy.reserve('dream'))) throw Error(GATE_TEXT.budget);
+        if (!budget || (!run && policy && !reserved.delete(session.id) && !policy.reserve('dream', key))) throw Error(GATE_TEXT.budget);
         if (!run && scope==='project' && features) {
-          try { await features.reflection.review(key); } catch { journal({outcome:'reflection-failed',scope}); }
+          try { await features.reflection.review(key, { automatic: true }); } catch { journal({outcome:'reflection-failed',scope}); }
         }
         const dates = await eventTimes(store(key, false, db => undated(db)) ?? []);
         if (policy && ['local','paused'].includes(policy.mode())) throw Error(GATE_TEXT.policy);
@@ -183,7 +190,10 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         }
         const {refs,revision}=snapshot;
         const route = exec.agent.model?.current?.();
-        run ??= { id, scope, key, sessionId: session.id, trigger: triggers.get(session.id) ?? 'manual', startedAt: now(), provider: route?.provider, model: route?.model, opened: new Set(), rejections: 0 };
+        if(!run){
+          const trigger=triggers.has(session.id)?features?.diagnostics?.source?.(key,triggers.get(session.id))??'schedule':'manual';
+          run={ id, scope, key, sessionId: session.id, trigger, startedAt: now(), provider: route?.provider, model: route?.model, opened: new Set(), rejections: 0 };
+        }
         run.evidenceRevision=revision;
         run.budget=budget;
         run.snapshotChanges = data.state.changesSince;
@@ -218,7 +228,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
       },
     },
     dream_apply: {
-      description: 'Submit this Dream\'s operations once: merge, rewrite, retire, promote, reinforce. The host checks them; a rejection names the operation and the rule to fix. An empty operations list records that the memories are already tight.',
+      description: 'Submit this Dream\'s operations: merge, rewrite, retire, promote, reinforce. A rejection names the rule to fix. Only when requested, retry protected rewrites within this run or submit an empty list to leave them unresolved. Never reopen a run to retry.',
       parameters: params({
         hasMore: { type: 'boolean', description: 'Set true if you filled the operationBudget slots and still have work for a future Dream.' },
         summary: { type: 'string', maxLength: DREAM_LIMITS.summaryMax },
@@ -233,14 +243,46 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         const run = requireRun(exec);
         const limit=Math.min(run.budget,features?.policy.dreamBudget()??DREAM_LIMITS.operations);
         if(features && ['local','paused'].includes(features.policy.mode())) throw Error(GATE_TEXT.policy);
+        const review = run.review;
+        if (review) {
+          review.resubmissions++;
+          const valid = review.resubmissions <= DREAM_LIMITS.resubmissions && Array.isArray(a?.operations) && a.operations.length <= limit && !a.hasMore &&
+            a.operations.every(o => o?.op === 'rewrite' && ['tighten','retag'].includes(o.reason) && Array.isArray(o.targets) && o.targets.length === 1 &&
+              review.items.some(item => item.targets[0].id === o.targets[0]));
+          if (!valid || !limit) {
+            settle(run, 'suppressed');
+            throw Error('Protected review ended. Only the same rewrite targets were eligible. Nothing applied.');
+          }
+        }
         if(!limit || a?.operations?.length>limit)throw Error(`Submit at most ${limit} operations.`);
         const verdict = validateDream(a, { limit, scope: run.scope, notes: run.notes, opened: run.opened, retired: run.retired, suppressed: run.suppressed });
         if (!verdict.ok) {
+          if (review && review.resubmissions >= DREAM_LIMITS.resubmissions) {
+            settle(run, 'suppressed');
+            throw Error('Protected review ended without changes. Stop this turn.');
+          }
           run.rejections++;
           if (run.rejections > DREAM_LIMITS.rejections) { settle(run, 'failed'); throw Error('Too many rejected submissions; this Dream ended without changes. Report the failure briefly.'); }
-          throw Error(`Rejected (${verdict.check}${verdict.index !== undefined ? ` at operation ${verdict.index}` : ''}): ${dreamHint(verdict.check)}. Fix that and call dream_apply again; ${DREAM_LIMITS.rejections + 1 - run.rejections} attempts left.`);
+          const attempts = review ? DREAM_LIMITS.resubmissions - review.resubmissions : DREAM_LIMITS.rejections + 1 - run.rejections;
+          throw Error(`Rejected (${verdict.check}${verdict.index !== undefined ? ` at operation ${verdict.index}` : ''}): ${dreamHint(verdict.check)}. Fix that and call dream_apply again; ${attempts} attempts left.`);
         }
         const { summary, operations, dropped } = verdict.value;
+        const blocked = unresolvedOf(dropped);
+        // Never postpone a valid operation. Only a wholly blocked rewrite batch
+        // can be revised, under the original snapshot, lease and run budget.
+        if (!review && blocked.length && blocked.length === a.operations.length && blocked.every(o => o.op === 'rewrite')) {
+          run.review = { items: blocked, resubmissions: 0 };
+        } else if (review) {
+          for (const item of blocked) {
+            const old = review.items.find(o => o.targets[0].id === item.targets[0].id);
+            old.attempts++; old.guard = item.guard;
+          }
+        }
+        if (run.review && blocked.length && blocked.length === a.operations.length && run.review.resubmissions < DREAM_LIMITS.resubmissions) {
+          renew(run);
+          const reasons = blocked.map(o => `${o.targets[0].id}: ${o.guard}`).join(', ');
+          throw Error(`Protected rewrites (${reasons}). Nothing applied. Retry only these rewrites: preserve constraints verbatim, numbers, paths and code; tighten by removing exact duplicate sentences or retag unchanged text. Omit uncertain edits or submit [] to stop. ${DREAM_LIMITS.resubmissions - run.review.resubmissions} retries left.`);
+        }
         let applied;
         try {
           applied = store(run.key, true, db => {
@@ -253,11 +295,12 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
             const all = [...results, ...dropped];
             const missed = results.some(r => r.state === 'dropped' && ['changed','error'].includes(r.reason));
             const changed = results.some(r => r.state === 'applied');
+            const unresolved = review ? review.items.filter(item => !results.some(o => o.state === 'applied' && o.targets[0].id === item.targets[0].id)) : blocked;
             const status = changed ? (missed ? 'partially-applied' : 'committed')
-              : missed ? 'all-dropped' : all.length ? 'suppressed' : 'no-change';
+              : missed ? 'all-dropped' : all.length || unresolved.length ? 'suppressed' : 'no-change';
             const more = missed || (a.hasMore === true && changed);
             const record = { id: run.id, scope: run.scope, sessionId: run.sessionId, trigger: run.trigger, startedAt: run.startedAt, finishedAt: now(), status,
-              provider: run.provider, model: run.model, summary, operations: all, expiresAt: null };
+              provider: run.provider, model: run.model, summary, operations: all, expiresAt: null, unresolved, resubmissions: review?.resubmissions ?? 0 };
             saveRun(db, record);
             if (run.scope==='system' && !missed) acknowledgeEvidence(db,run.evidenceRevision);
             finishLease(db, run.id, now(), status, remaining, more);
@@ -272,6 +315,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
         journal({ outcome: applied.status, trigger: run.trigger, scope: run.scope, elapsedMs: now() - run.startedAt, rejections: run.rejections,
           applied: count('applied'), pending: count('pending'), dropped: count('dropped'), ops: Object.fromEntries(['merge', 'rewrite', 'retire', 'promote', 'reinforce'].map(k => [k, operations.filter(o => o.op === k).length])) });
         return { runId: run.id, status: applied.status, morePending: applied.more,
+          unresolved: applied.record.unresolved.length, resubmissions: applied.record.resubmissions,
           results: applied.all.map(o => ({ op: o.op, targets: o.targets.map(t => t.id), state: o.state, ...(o.reason && o.state === 'dropped' && { reason: o.reason }), ...(o.after && { newId: o.after.id }) })),
           ...(applied.all.some(o => o.state === 'dropped') && { droppedMeaning: {
             changed: 'that memory changed after dream_status, so it was left alone; call dream_status again and re-read it if it still needs work',
@@ -470,7 +514,8 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
     if (human) humanTurns.add(session.id);
     if (payload.step === 1) {
       const reminder = (payload.messages ?? []).find(isReminder);
-      triggers.set(session.id, reminder && !human ? 'schedule' : 'manual');
+      if(reminder && !human)triggers.set(session.id,reminder.id);
+      else triggers.delete(session.id);
       if (reminder && !human) {
         const scope = reminderScope(textOf(reminder)), key = keyOf(session, scope);
         scheduledScopes.set(session.id,scope);
@@ -479,7 +524,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
           const state=scope==='system'?systemGateState(store,listKeys,now()):key && store(key,false,db=>readState(db));
           verdict=state ? gate(state,now()) : {ok:false,reason:'too-few'};
           if(verdict.ok && policy && !policy.shouldDream(state))verdict={ok:false,reason:'adaptive'};
-          if(verdict.ok && policy && (!policy.dreamBudget() || !policy.reserve('dream')))verdict={ok:false,reason:'budget'};
+          if(verdict.ok && policy && (!policy.dreamBudget() || !policy.reserve('dream',key)))verdict={ok:false,reason:'budget'};
         }
         catch { verdict = { ok: false, reason: 'retry-later' }; }
         if (!verdict.ok) return refuse(session, 'skipped', scope, verdict.reason);

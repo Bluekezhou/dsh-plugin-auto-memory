@@ -66,9 +66,9 @@ function MemoryCenter({sessionId,t,settings=false}) {
   const [failure,setFailure]=React.useState('');
   const lang=t('centerLanguage')==='en'?'en':'zh', zh=lang==='zh';
   const panels=settings?{policy:PolicyPanel,transfer:TransferPanel,evaluation:EvaluationPanel}:
-    {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel,workspaces:WorkspacesPanel};
+    {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel,diagnostics:DiagnosticsPanel,workspaces:WorkspacesPanel};
   const names=settings?(zh?['隐私与预算','备份与迁移','评测与试跑']:['Privacy & limits','Backups','Evaluation']):
-    (zh?['记忆库','召回','学习建议','工作区']:['Library','Recall','Suggestions','Workspace']);
+    (zh?['记忆库','召回','学习建议','运行诊断','工作区']:['Library','Recall','Suggestions','Diagnostics','Workspace']);
   const scopes=zh?{session:t('memoScope'),project:'项目',workspace:'工作区',system:'系统'}:{session:t('memoScope'),project:'Project',workspace:'Workspace',system:'System'};
   const modes=zh?{standard:'标准',explicit:'显式维护',local:'仅本地',paused:'暂停'}:{standard:'Standard',explicit:'Explicit',local:'Local only',paused:'Paused'};
   const dirty=React.useRef(false);
@@ -91,16 +91,23 @@ function MemoryCenter({sessionId,t,settings=false}) {
     if(feature==='policy'&&data.settings)setInfo(old=>old&&{...old,mode:data.override??data.settings.mode});
     return data;
   },[sessionId,t]);
-  const call=React.useCallback((action,input={})=>send(page,action,input,scope),[send,page,scope]);
+  const call=React.useCallback(async(action,input={})=>{
+    if((page==='diagnostics' && action==='get') || (page==='reflection' && action==='list')){
+      const current=await send('center','open',{},'project');
+      setInfo(previous=>previous && {...previous,mode:current.mode});
+    }
+    return send(page,action,input,scope);
+  },[send,page,scope]);
   React.useEffect(()=>{
     const ctrl=new AbortController();setFailure('');
     send('center','open',{},'project',ctrl.signal).then(v=>{if(!ctrl.signal.aborted)setInfo(v);},e=>{if(!ctrl.signal.aborted)setFailure(e.message||t('centerError'));});
     return ()=>ctrl.abort();
   },[revision,send,t]);
-  const fixed=['policy','reflection','workspaces'].includes(page);
+  const fixedPages=['policy','reflection','workspaces','diagnostics'];
+  const fixed=fixedPages.includes(page);
   return h('section',{className:settings?'am-center':'am-center am-pane','aria-label':t('centerTitle')},h('style',null,centerCss),
     failure?h('p',{role:'alert'},failure,h('button',{type:'button',onClick:refresh},t('retry'))):!info?h('p',{role:'status'},t('centerLoading')):h(React.Fragment,null,
-      h('nav',{className:'am-tabs','aria-label':t('centerTitle')},Object.keys(panels).map((name,i)=>h('button',{key:name,type:'button','aria-pressed':name===page,onClick:()=>{if(page!==name)navigate(()=>{if(['policy','reflection','workspaces'].includes(name))setScope('project');setPage(name);});}},names[i]))),
+      h('nav',{className:'am-tabs','aria-label':t('centerTitle')},Object.keys(panels).map((name,i)=>h('button',{key:name,type:'button','aria-pressed':name===page,onClick:()=>{if(page!==name)navigate(()=>{if(fixedPages.includes(name))setScope('project');setPage(name);});}},names[i]))),
       h('div',{className:'am-bar'},fixed?h('small',null,page==='policy'?t('centerSessionPolicy'):scopes.project):h('label',null,zh?'范围':'Scope',h('select',{value:scope,onChange:e=>navigate(()=>setScope(e.target.value))},info.scopes.map(k=>h('option',{value:k,key:k},scopes[k])))),h('small',null,modes[info.mode])),
       !settings&&h('p',{className:'am-muted'},page==='library'&&scope==='project'&&info.scopes.includes('session')&&t('memoDiscover')+' ',t(centerHintKey(page,scope,info.mode))),
       h('div',{className:'am-body'},h(panels[page],{key:`${page}:${scope}:${revision}`,call,scope,sessionId,lang,translate:t,refresh,dirty,target,inspect:row=>navigate(()=>{setTarget(row);setPage('library');})}))));

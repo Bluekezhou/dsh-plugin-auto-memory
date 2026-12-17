@@ -8,7 +8,7 @@ import { applyCurated } from './curated-store.js';
 import { installDream, reminderScope } from './dream.js';
 import { DREAM_PRESET, projectKey, scopeKeys } from './scopes.js';
 import { DREAM_TOOLS } from './dream.js';
-import { readState } from './dream-store.js';
+import { readState, readRun, listRuns, needsDream } from './dream-store.js';
 
 const src = (seq, quote) => ({ sessionId: 'session-origin', seq, kind: 'user', sha256: 'a'.repeat(64), quote });
 let counter = 0;
@@ -390,7 +390,7 @@ test('a full batch can request a later pass without inflating external changes',
   assert.equal(store(key, false, readState).morePending, false);
 });
 
-test('sensitive edits are skipped silently; an opened obsolete convention can retire', async t => {
+test('a mixed batch records the guarded item without delaying a safe retirement', async t => {
   const { store, key, agent, preStep } = setup(t);
   const x = save(store, key, '只有用户明确要求时才允许重启服务。', ['服务'], '明确要求才重启服务');
   const y = save(store, key, 'Old release convention.', ['release'], 'release');
@@ -404,13 +404,94 @@ test('sensitive edits are skipped silently; an opened obsolete convention can re
   assert.equal(r.status,'committed');
   assert.equal(r.results.find(o=>o.op==='rewrite').reason,'sensitive');
   assert.equal(r.results.find(o=>o.op==='retire').state,'applied');
+  assert.equal(r.unresolved, 1);
+  assert.equal(store(key, false, db => readRun(db, r.runId)).unresolved[0].guard, 'constraint');
   assert.deepEqual(notes(store, key), ['只有用户明确要求时才允许重启服务。']);
 });
 
+const protectedBatch = (id, text = '重启服务。') => ({ summary: 'Review.', operations: [
+  { op: 'rewrite', targets: [id], text, tags: ['服务'], reason: 'tighten' },
+] });
+
+test('two protected resubmissions exhaust the run without scheduling or leaking rejected texts', async t => {
+  const { store, key, agent, lines } = setup(t);
+  const original = '禁止重启服务。';
+  const { id } = save(store, key, original, ['服务'], original);
+  const a = agent();
+  const { runId } = await a.call('dream_status', {});
+  await assert.rejects(a.call('dream_apply', protectedBatch(id)), /constraint.*2 retries left/);
+  await assert.rejects(a.call('dream_status', {}), /Do not reopen/);
+  await assert.rejects(a.call('dream_apply', protectedBatch(id)), /1 retries left/);
+  const r = await a.call('dream_apply', protectedBatch(id));
+  assert.equal(r.status, 'suppressed');
+  assert.equal(r.morePending, false);
+  await assert.rejects(a.call('dream_apply', protectedBatch(id)), /already ended/);
+  await assert.rejects(a.call('dream_status', {}), /review ended/);
+  const record = store(key, false, db => readRun(db, runId));
+  assert.equal(record.resubmissions, 2);
+  assert.deepEqual(record.unresolved, [{ op:'rewrite', targets:[{id, version:1}], reason:'sensitive', guard:'constraint', attempts:3 }]);
+  assert.doesNotMatch(JSON.stringify([lines, r, record.unresolved]), /重启服务/);
+  const state = store(key, false, readState);
+  assert.equal(state.lastAppliedAt, null);
+  assert.ok(state.lastDreamAt);
+  assert.equal(needsDream(state), false);
+  assert.deepEqual(notes(store, key), [original]);
+  // Simulate a pre-upgrade run. The read path must not require migration.
+  store(key, true, db => db.exec('ALTER TABLE dream_runs DROP COLUMN review'));
+  const [legacy] = store(key, false, db => listRuns(db));
+  assert.equal(legacy.unresolved.length, 1);
+  assert.equal(legacy.resubmissions, 0);
+});
+
+test('protected rewrite can be narrowed to exact deduplication and undone', async t => {
+  const { store, key, agent, preStep } = setup(t);
+  const original = '禁止重启服务。禁止重启服务。';
+  const { id } = save(store, key, original, ['服务'], original);
+  const a = agent();
+  await preStep(a, [human()]);
+  await a.call('dream_status', {});
+  await assert.rejects(a.call('dream_apply', protectedBatch(id)), /constraint/);
+  const r = await a.call('dream_apply', protectedBatch(id, '禁止重启服务。'));
+  assert.equal(r.status, 'committed');
+  assert.equal(r.unresolved, 0);
+  const [record] = store(key, false, db => listRuns(db));
+  assert.equal(record.resubmissions, 1);
+  assert.equal(store(key, false, readState).lastAppliedAt, record.finishedAt);
+  assert.deepEqual(notes(store, key), ['禁止重启服务。']);
+  await a.call('dream_undo', {runId:r.runId});
+  assert.deepEqual(notes(store, key), [original]);
+});
+
+test('omitted, abandoned or redirected retries cannot erase unresolved guards or consume concurrent changes', async t => {
+  for (const mode of ['empty', 'end', 'redirect', 'malformed']) {
+    const { store, key, agent, emit } = setup(t);
+    const { id } = save(store, key, '禁止重启服务。', ['服务'], '禁止重启服务。');
+    const a = agent();
+    await a.call('dream_status', {});
+    await assert.rejects(a.call('dream_apply', protectedBatch(id)), /constraint/);
+    const other = save(store, key, '项目使用蓝色。', ['颜色'], '使用蓝色');
+    if (mode === 'empty') await a.call('dream_apply', { summary: 'Skip.', operations: [] });
+    if (mode === 'end') await emit('session/event', a.session, {type:'turn/end',data:{reason:{kind:'completed'}}});
+    if (mode === 'redirect') await assert.rejects(a.call('dream_apply', protectedBatch(other.id)), /review ended/);
+    if (mode === 'malformed') {
+      await assert.rejects(a.call('dream_apply', protectedBatch(id, '')), /Rejected/);
+      await assert.rejects(a.call('dream_apply', protectedBatch(id, '')), /review ended/);
+    }
+    const [record] = store(key, false, db => listRuns(db));
+    assert.equal(record.status, 'suppressed');
+    assert.equal(record.unresolved.length, 1);
+    const state = store(key, false, readState);
+    assert.equal(state.changesSince, 1);
+    assert.equal(state.leaseOwner, null);
+    assert.equal(state.retryAfter, null);
+    assert.deepEqual(notes(store, key), ['禁止重启服务。', '项目使用蓝色。']);
+  }
+});
+
 test('Dream honors a smaller operation budget, reserves once per run and reports signals', async t => {
-  let privacy='standard', reservations=0, reviews=0;
-  const features={policy:{mode:()=>privacy, dreamBudget:()=>1,shouldDream:()=>true,reserve:()=>++reservations===1},
-    reflection:{review:async()=>{reviews++;}},feedback:{signals:()=>({candidates:2,hits:1})}};
+  let privacy='standard', reservations=0, reviews=0, reservedFor, reviewArgs;
+  const features={policy:{mode:()=>privacy, dreamBudget:()=>1,shouldDream:()=>true,reserve:(...args)=>{reservedFor=args; return ++reservations===1;}},
+    reflection:{review:async(...args)=>{reviewArgs=args; reviews++;}},feedback:{signals:()=>({candidates:2,hits:1})}};
   const {store,key,agent,preStep}=setup(t,{features});
   const a=agent();
   const ids=['First rule here.','Second rule here.'].map(text=>save(store,key,text,['rules'],text).id);
@@ -419,6 +500,7 @@ test('Dream honors a smaller operation budget, reserves once per run and reports
   const snapshot=await a.call('dream_status',{});
   assert.equal(snapshot.operationBudget,1);assert.equal(snapshot.notes[0].feedback.hits,1);
   assert.equal(reservations,1);assert.equal(reviews,1);
+  assert.deepEqual(reservedFor,['dream',key]);assert.deepEqual(reviewArgs,[key,{automatic:true}]);
   const operations=ids.map((id,i)=>({op:'rewrite',targets:[id],tags:['rules'],reason:'tighten',text:i?'Second rule.':'First rule.'}));
   await assert.rejects(a.call('dream_apply',{summary:'Tighten.',operations}),/at most 1/);
   const result=await a.call('dream_apply',{summary:'First only.',operations:operations.slice(0,1),hasMore:true});

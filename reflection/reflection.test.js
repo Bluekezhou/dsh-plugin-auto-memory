@@ -21,7 +21,7 @@ function fixture(t) {
     try { const out=fn(db);db.exec('COMMIT');return out; } catch(e){db.exec('ROLLBACK');throw e;}
   }
   const env={ctx:{get:name=>name==='workspaceRegistry'?f.registry:null},store,now:()=>f.time,
-    features:{library:{visible:()=>!f.hidden},policy:{mode:()=>f.mode,reserve:k=>{f.calls.push(k);return f.allow;}}},
+    features:{library:{visible:()=>!f.hidden},policy:{mode:()=>f.mode,reserve:(k,project)=>{assert.equal(project,key);f.calls.push(k);return f.allow;}}},
     optionsFor:async kind=>{f.calls.push(kind);await f.beforeOptions?.();return {apiKey:'test',baseUrl:'https://example.invalid'};}};
   f.feature=createFeature(env);f.restart=()=>{f.feature=createFeature(env);};
   t.mock.method(globalThis,'fetch',async (_,init)=>{
@@ -145,4 +145,77 @@ test('do not restore a matching archived or retired note from observations',asyn
   f.hidden=false;f.add(f.a,2);f.add(f.b,2);
   f.db.exec('CREATE TABLE forget_history AS SELECT text FROM notes');
   assert.equal((await f.handle('review')).status,'empty');assert.deepEqual(f.sent,[]);
+});
+
+const auto=f=>f.feature.review(f.key,{automatic:true});
+async function toggle(f,automatic=true){
+  assert.deepEqual(await f.handle('configure',{automatic}),{ok:true});
+  const list=await f.handle('list');
+  assert.equal(list.automatic,automatic);f.revision=list.revision;
+}
+
+test('automatic review needs separate prospective consent and a persistent activity gate',async t=>{
+  const f=fixture(t);await f.enable();f.pair();
+  // An old database has no automatic authorization, even with collection enabled.
+  f.db.exec('DROP TABLE reflection_auto; DROP TABLE reflection_support');f.restart();
+  assert.equal((await auto(f)).status,'disabled');
+  await toggle(f);
+  f.add(f.a,2,'后续的项目标题采用短标题。');f.add(f.b,2,'优先选择较短的项目标题。');
+  assert.equal((await auto(f)).status,'empty');assert.deepEqual(f.calls,[]);
+  f.add(f.context.session,1,'本项目标题使用简短的措辞。');
+  assert.equal((await auto(f)).status,'reviewed');
+  assert.ok(!JSON.stringify(f.sent).includes('我偏好用简短的项目标题'));
+  f.restart();f.add(f.a,3,'以后不要再使用冗长的标题。');
+  assert.equal((await auto(f)).status,'empty');assert.equal(f.sent.length,1);
+  f.time+=12*3600000;
+  assert.equal((await auto(f)).status,'reviewed');assert.equal(f.sent.length,2);
+  await toggle(f,false);f.time+=12*3600000;f.add(f.b,3,'标题改为短句。');
+  assert.equal((await auto(f)).status,'disabled');
+  assert.equal((await f.handle('review')).status,'reviewed');
+});
+
+test('20 new messages admit bounded batches; old evidence is not resubmitted as new',async t=>{
+  const f=fixture(t);await f.enable();await toggle(f);f.kind='none';
+  for(let i=1;i<=19;i++)f.add(i%2?f.a:f.b,i,'本项目使用短标题规则编号 '+i);
+  assert.equal((await auto(f)).status,'empty');f.add(f.b,20,'本项目使用短标题规则编号 20');
+  f.allow=false;assert.equal((await auto(f)).status,'limited');f.allow=true;
+  for(let i=0;i<5;i++) {
+    assert.equal((await auto(f)).status,'reviewed');f.time+=12*3600000;f.restart();
+  }
+  assert.equal((await auto(f)).status,'empty');
+  const later=f.sent.flatMap(batch=>Object.values(batch).map(p=>p.later));
+  assert.equal(later.length,19);assert.equal(new Set(later).size,19);
+});
+
+test('only distinct sessions strengthen one candidate; approval pins current evidence and excludes duplicate notes',async t=>{
+  const f=fixture(t);await f.enable();f.pair();await f.handle('review');
+  const [first]=(await f.handle('list')).items;
+  f.add(f.a,2);assert.equal((await f.handle('review')).status,'empty');
+  f.add(f.context.session);assert.deepEqual(await f.handle('review'),{status:'reviewed',added:0});
+  const {items}=await f.handle('list');assert.equal(items.length,1);assert.equal(items[0].evidence.length,3);
+  assert.ok((await f.handle('accept',first)).error);
+  assert.equal((await f.handle('accept',items[0])).status,'saved');
+  assert.equal(snapshot(f.db,{write:false})[0].sources.length,3);
+  f.time+=15*86400000;f.add(f.a,3);f.add(f.b,2);
+  assert.equal((await f.handle('review')).status,'empty');assert.equal(f.sent.length,2);
+});
+
+test('revoking automatic review during setup blocks egress; re-enable does not reuse old signals',async t=>{
+  const f=fixture(t);await f.enable();await toggle(f);f.pair();f.add(f.context.session);
+  f.beforeOptions=()=>toggle(f,false);await auto(f);
+  assert.equal(f.sent.length,0);await toggle(f);assert.equal((await auto(f)).status,'empty');
+  assert.equal(f.sent.length,0);
+});
+
+test('evidence loss invalidates an old receipt; paused mode never confirms a pending candidate',async t=>{
+  const f=fixture(t);await f.enable();f.pair();
+  const third={header:f.a.header,isOwnSeq:f.a.isOwnSeq,id:'three'};
+  f.add(third);await f.handle('review');
+  const [item]=(await f.handle('list')).items;assert.equal(item.evidence.length,3);
+  f.registry.archivedSessionIds.push(third.id);
+  assert.ok((await f.handle('accept',item)).error);
+  const [current]=(await f.handle('list')).items;assert.equal(current.evidence.length,2);
+  f.mode='paused';assert.ok((await f.handle('accept',current)).error);
+  f.mode='standard';assert.equal((await f.handle('accept',current)).status,'saved');
+  assert.equal(snapshot(f.db,{write:false})[0].sources.length,2);
 });

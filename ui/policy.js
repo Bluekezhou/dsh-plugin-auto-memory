@@ -14,11 +14,13 @@ function PolicyPanel({ call, lang, dirty }) {
       dirty.current=false;
       setSaved(action === 'save');
     } catch (e) {
-      setError(lang === 'zh' && e?.message ? e.message : t('操作失败，请重试。', 'Request failed. Check settings or reload to get the latest revision.'));
+      setError((e?.center || lang === 'zh') && e?.message ? e.message : t('操作失败，请重试。', 'Request failed. Check settings or reload to get the latest revision.'));
     } finally { pending.current = false; setBusy(false); }
   }
   React.useEffect(() => { void request('get'); }, []);
-  const reload = h('button', { type: 'button', disabled: busy, onClick: () => request('get') }, t('重新加载并放弃修改', 'Reload and discard edits'));
+  const reload = h('button', { type: 'button', disabled: busy, onClick: () => {
+    if(!dirty.current || window.confirm(t('放弃未保存的修改？','Discard unsaved changes?')))void request('get');
+  } }, t('重新加载并放弃修改', 'Reload and discard edits'));
   const alert = error && h('p', { role: 'alert' }, error);
   if (!data) return h('div', null, alert, error ? reload : t('读取中…', 'Loading…'));
   const s = data.settings;
@@ -47,12 +49,12 @@ function PolicyPanel({ call, lang, dirty }) {
     const provider = route.provider.trim(), model = route.model.trim();
     if (!!provider !== !!model) { setError(t('请同时填写或清空提供方与模型。', 'Enter both provider and model, or clear both.')); return; }
     const settings = { ...s, models: { maintain: provider ? { provider, model } : null } };
-    void request('save', { revision: data.revision, override: data.override, settings });
+    void request('save', { revision: data.revision, override: data.override, settings,projectLimit:data.projectLimit });
   }
   return h('form', { onSubmit: submit, style: layout },
     h('fieldset', { disabled: busy, style: layout },
       h('legend', null, t('隐私模式', 'Privacy mode')),
-      h('div', null, t('本页不受上方范围影响。更改配置默认值不会清除其他会话的覆盖设置，即使默认改为暂停。', 'The scope above does not apply here. Changing the profile default, even to Paused, preserves overrides in other sessions.')),
+      h('div', null, t('更改全局默认值不会清除其他会话的覆盖设置，即使默认改为暂停。项目限额只适用于当前项目。', 'Changing the profile default, even to Paused, preserves overrides in other sessions. The project limit only applies to this project.')),
       h('div', { style: columns }, select(t('配置默认', 'Profile default'), s.mode, mode => change({ mode })),
         select(t('本会话覆盖', 'This session'), data.override, value => change({}, value), true)),
       h('strong', null, t('保存后本会话：', 'After saving: ') + modes[data.override ?? s.mode]),
@@ -61,6 +63,11 @@ function PolicyPanel({ call, lang, dirty }) {
     h('fieldset', { disabled: busy, style: layout },
       h('legend', null, t('每日逻辑操作限额', 'Daily operation limits') + ' · ' + data.day + ' UTC'),
       h('div', null, t('括号为已预留次数。留空不限，0 禁止；合计和分类同时生效。失败不退回，不代表实际请求数或费用。', 'Reserved counts in parentheses. Blank = unlimited, 0 = disabled. Both total and category limits apply. Failures still count. Not actual requests or charges.')),
+      h('label',{style:layout},t('当前项目合计','Current project total')+` (${data.projectUsed??0})`,
+        h('input',{type:'number',min:0,max:Number.MAX_SAFE_INTEGER,step:1,value:data.projectLimit??'',placeholder:t('不限','Unlimited'),onChange:e=>{
+          dirty.current=true;setSaved(false);setData({...data,projectLimit:e.target.value===''?null:Number(e.target.value)});
+        }})),
+      h('small',null,t('项目限额与下方全局限额同时生效，不含系统 Dream。意图二次判断另计一次。','Project and profile limits both apply. System Dream is excluded from the project cap. A second intent review counts separately.')),
       h('div', { style: columns }, Object.entries(names).map(([key, label]) =>
         h('label', { key, style: layout }, `${label} (${key === 'total' ? data.total : data.counts[key]})`,
           h('input', { type: 'number', min: 0, max: Number.MAX_SAFE_INTEGER, step: 1, value: s.limits[key] ?? '', placeholder: t('不限', 'Unlimited'),

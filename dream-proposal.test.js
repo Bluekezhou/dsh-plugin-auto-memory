@@ -64,3 +64,18 @@ test('sensitive merges and changed literals stay untouched; retagging alone does
     { scope: 'project', notes: new Map([note('x', 'Restart only with approval.'), note('y', 'Restart on request.')]), opened: new Set(['x', 'y']) });
   assert.equal(result.value.dropped[0].reason,'sensitive');
 });
+
+test('guarded tightening proves exact adjacent sentence deduplication, never just word-set equality', () => {
+  const guard = (before, text) => {
+    const result = validateDream({ summary: 'Review.', operations: [{ op: 'rewrite', targets: ['x'], text, tags: ['t'], reason: 'tighten' }] },
+      { scope: 'project', notes: new Map([note('x', before)]) });
+    assert.equal(result.ok, true);
+    return result.value.dropped[0]?.guard;
+  };
+  assert.equal(guard('地址不变。地址不变。必须检查。', '地址不变。必须检查。'), undefined);
+  assert.equal(guard('允许甲操作。禁止乙操作。', '允许乙操作。禁止甲操作。'), 'constraint');
+  assert.equal(guard('必须先检查。', '建议先检查。'), 'constraint');
+  assert.equal(guard('必须等待 5 分钟。必须等待 5 分钟。', '必须等待 5 分钟。'), 'literal');
+  assert.equal(guard('不得更改“甲。乙。乙。”。', '不得更改“甲。乙。”。'), 'constraint');
+  assert.equal(guard('不得改动 /tmp/data。', '不得改动 /tmp/files。'), 'literal');
+});
