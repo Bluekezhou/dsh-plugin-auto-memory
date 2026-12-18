@@ -27,7 +27,7 @@ function fixture(t) {
   t.mock.method(globalThis,'fetch',async (_,init)=>{
     const {state,questions}=JSON.parse(init.body);f.sent.push(state);
     if(f.onSend)await f.onSend();
-    const answers=Object.fromEntries(Object.keys(questions).map(k=>[k,{type:'noul',noul:k.startsWith(f.kind)?0.98:0.01}]));
+    const answers=Object.fromEntries(Object.keys(questions).map(k=>[k,{type:'noul',noul:f.scores?.[k]??(k.startsWith(f.kind)?0.98:0.01)}]));
     return Response.json({answers});
   });
   f.handle=(action,input={})=>f.feature.handle(action,{revision:f.revision,...input},context);
@@ -44,6 +44,54 @@ function fixture(t) {
   f.pair=()=>{assert.ok(f.add(a));assert.ok(f.add(b));};
   return f;
 }
+
+test('history reports actual pair scores, not guessed outcomes, and never duplicates original messages',async t=>{
+  const f=fixture(t);await f.enable();await toggle(f);f.pair();f.add(f.context.session);
+  f.scores={preference_0:.8999,correction_1:.95,preference_2:.9};
+  f.onSend=async()=>{
+    assert.equal((await f.handle('list')).history[0].status,'running');
+    f.time+=37;
+  };
+  assert.deepEqual(await auto(f),{status:'reviewed',added:1});
+  f.restart();
+  const {history:[h],items:[item]}=await f.handle('list');
+  assert.equal(h.automatic,true);assert.equal(h.elapsed,37);assert.equal(h.sessions,3);assert.equal(h.messages,3);
+  assert.deepEqual(h.pairs.map(p=>p.reason),['below','ambiguous','added']);
+  assert.equal(h.pairs[0].values.preference,.8999);assert.equal(h.pairs[2].candidate,0);
+  assert.doesNotMatch(JSON.stringify(f.db.prepare('SELECT * FROM reflection_history').all()),/项目标题|owner|"one"|"two"|example.invalid/);
+  assert.equal((await f.handle('accept',item)).status,'saved');
+  const resolved=(await f.handle('list')).history[0].pairs[2];
+  assert.equal(resolved.candidate,undefined);assert.equal(resolved.resolution,'saved');
+  assert.equal(f.sent.length,1);
+});
+
+test('history separates no match from transport errors, budget limits and configuration failures',async t=>{
+  const f=fixture(t);await f.enable();f.pair();f.kind='none';
+  f.db.exec('DROP TABLE reflection_history');
+  assert.deepEqual((await f.handle('list')).history,[]);
+  f.allow=false;await f.handle('review');f.allow=true;
+  f.beforeOptions=()=>{throw Error('sensitive configuration value');};await f.handle('review');
+  f.beforeOptions=null;await f.handle('review');
+  f.add(f.a,2);f.onSend=()=>{throw Error('sensitive network details');};await f.handle('review');
+  const {history}=await f.handle('list');
+  assert.deepEqual(history.map(h=>[h.status,h.failure]),[['failed','network'],['reviewed',null],['failed','configuration'],['limited',null]]);
+  assert.equal(history[1].added,0);assert.equal(history[1].pairs[0].reason,'below');
+  assert.equal(history[0].pairs[0].values,undefined);assert.doesNotMatch(JSON.stringify(history),/sensitive/);
+  await f.handle('configure',{enabled:false});
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM reflection_history').get().n,0);
+});
+
+test('history has count and time bounds; idle checks and revocation leave no new batches',async t=>{
+  const f=fixture(t);await f.enable();await f.handle('review');
+  assert.equal((await f.handle('list')).history.length,0);
+  f.pair();f.allow=false;
+  for(let n=0;n<32;n++){f.time++;await f.handle('review');}
+  assert.equal((await f.handle('list')).history.length,30);
+  f.time+=14*86400000;assert.equal((await f.handle('list')).history.length,0);
+  f.allow=true;f.add(f.a,2);f.add(f.b,2);
+  f.onSend=()=>f.handle('configure',{enabled:false});
+  await f.handle('review');await f.enable();assert.deepEqual((await f.handle('list')).history,[]);
+});
 
 test('off by default; no replay, hidden provenance, out-of-scope or unreviewed traffic',async t=>{
   const f=fixture(t),{a,b}=f;

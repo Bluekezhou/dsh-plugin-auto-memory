@@ -823,11 +823,49 @@ window.__ModuleLoader__.load({
     }
 
     // ui/reflection.js
+    function ReflectionHistory({data,t,categories}) {
+      const history=data.history??[];
+      const outcomes={reviewed:t('复核成功','Reviewed'),failed:t('复核失败','Failed'),running:t('复核中','Running'),
+        cancelled:t('已取消','Cancelled'),unknown:t('未收到完成记录','Completion unknown'),limited:t('额度不足，未发送','Budget exhausted; not sent')};
+      const errors={configuration:t('配置不可用','Configuration unavailable'),timeout:t('请求超时','Timeout'),http:t('服务返回 HTTP 错误','HTTP error'),
+        network:t('网络错误','Network error'),invalid_response:t('返回格式或评分无效','Invalid response'),storage:t('本地处理或存储失败','Local processing or storage error'),aborted:t('请求中止','Request aborted')};
+      const reasons={below:t('三项均未达标','Below threshold'),ambiguous:t('多个类别同时达标','Multiple matches'),stale:t('证据已失效','Evidence expired'),
+        dismissed:t('近期已拒绝','Recently dismissed'),conflict:t('与现有候选冲突','Candidate conflict'),duplicate:t('已有相同建议','Already suggested'),
+        supported:t('补充了独立证据','Added evidence'),added:t('生成建议','New suggestion')};
+      const decisions={saved:t('已确认写入','Saved'),duplicate:t('已存在','Already saved'),rejected:t('已拒绝','Dismissed')};
+      const ref=([s,m])=>t(`会话${s}·消息${m}`,`S${s}·M${m}`);
+      return h('div',null,
+        h('p',{className:'am-muted'},t('保留近 14 天内最近 30 批。编号仅在本批有效；仅一项评分 ≥ 0.90 时才可能生成建议。历史不另存原文。',
+          'Last 30 batches within 14 days. Numbers are batch-local. Exactly one score must reach 0.90. History stores no message text.')),
+        !history.length&&h('p',null,t('暂无批次记录。升级前的复核没有保存评分，无法补录。','No batches recorded. Earlier reviews did not retain scores.')),
+        ...history.map(batch=>h('article',{key:batch.batchId,style:{paddingBlock:10}},
+          h('small',null,new Date(batch.started).toLocaleString(),' · ',batch.automatic?t('自动','Automatic'):t('手动','Manual'),
+            batch.elapsed!==null?` · ${batch.elapsed} ms`:''),
+          h('div',null,h('strong',null,outcomes[batch.status]),batch.status==='reviewed'?t(` · 新增 ${batch.added} 条建议`,` · ${batch.added} new suggestions`):null,
+            batch.failure&&` · ${errors[batch.failure]??t('未知错误','Unknown error')}`),
+          h('small',null,t(`本批选取 ${batch.messages} 条消息，来自 ${batch.sessions} 个会话，共 ${batch.pairs.length} 对。`,
+            `${batch.messages} messages from ${batch.sessions} sessions, ${batch.pairs.length} pairs selected.`)),
+          batch.status==='limited'&&h('p',null,t('请检查「设置 → 工作区记忆 → 隐私与预算」。','Check Settings → Workspace memory → Privacy & limits.')),
+          batch.status==='failed'&&h('p',null,t('请检查工作区记忆的 JEV 配置和网络。已发送的批次不会自动重试。','Check JEV settings and connectivity. Sent batches are not retried automatically.')),
+          batch.status==='unknown'&&h('p',null,t('请刷新核对；缺少结果不代表没有建议。','Refresh to check. A missing result is not a zero score.')),
+          batch.status==='reviewed'&&h('details',null,h('summary',null,t('查看配对、评分与结果','View pairs, scores and results')),
+            ...batch.pairs.map((p,j)=>h('div',{key:j,style:{marginBlock:10}},
+              h('small',null,p.refs.map(ref).join(' → ')),
+              h('div',null,h('strong',null,reasons[p.reason]),p.kind&&` · ${categories[p.kind]}`),
+              p.values&&Object.entries(categories).map(([kind,label])=>h('div',{key:kind,style:{display:'flex',justifyContent:'space-between',gap:8}},
+                label,h('span',null,p.values[kind]>=.9?'✓ ':'',p.values[kind].toString()))),
+              p.resolution&&h('small',null,decisions[p.resolution]),
+              p.kind&&!p.resolution&&(data.items[p.candidate]?
+                h('details',null,h('summary',null,t(`查看待确认建议 ${p.candidate+1} 的原文`,`Show pending suggestion ${p.candidate+1}`)),h('p',null,data.items[p.candidate].text)):
+                h('small',null,t('该建议当前不可用','Suggestion no longer available')))))))));
+    }
+
     function ReflectionPanel({call,scope,lang}) {
       const t=(zh,en)=>lang==='zh'?zh:en;
       const [data,setData]=React.useState(null), [busy,setBusy]=React.useState(false);
       const [error,setError]=React.useState(''), [notice,setNotice]=React.useState('');
       const [clearing,setClearing]=React.useState(false);
+      const [history,setHistory]=React.useState(false);
       const lock=React.useRef(false);
       const status={
         saved:t('已保存到项目记忆。','Saved to project memory.'),duplicate:t('项目记忆中已有相同内容。','Already in project memory.'),
@@ -845,6 +883,7 @@ window.__ModuleLoader__.load({
           if(action!=='list') {
             const result=await call(action,{...input,revision:data.revision});
             configured=action==='configure' && result.ok===true;
+            if(configured && input.enabled===false)setHistory(false);
             setData(null);
             if(result.status==='failed')setError(status.failed);
             else if(result.status==='reviewed')setNotice(t(`新增 ${result.added} 条建议。`,`${result.added} new suggestions.`));
@@ -864,13 +903,20 @@ window.__ModuleLoader__.load({
       const row={display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'};
       const enabled=data?.since!=null;
       const categories={preference:t('重复偏好','Repeated preference'),correction:t('明确纠正','Correction'),experience:t('用户报告验证的经验','User-reported successful practice')};
+      const tabs=(enabled||history)&&h('div',{className:'am-tabs'},
+        h('button',{type:'button','aria-pressed':!history,disabled:busy,onClick:()=>setHistory(false)},t('待确认','Pending'),data&&` (${data.items.length})`),
+        h('button',{type:'button','aria-pressed':history,disabled:busy,onClick:()=>{setHistory(true);setClearing(false);void run('list');}},t('学习历史','Review history')));
+      if(history)return h('section',{'aria-busy':busy},tabs,
+        h('div',{className:'am-bar'},button(t('刷新','Refresh'),'list'),busy&&h('small',{role:'status'},t('读取中…','Loading…'))),
+        error?h('p',{role:'alert'},t('学习历史刷新失败：','History refresh failed: '),error):enabled?h(ReflectionHistory,{data,t,categories}):data&&h('p',null,status.disabled));
       return h('section',{'aria-busy':busy,style:{overflowWrap:'anywhere'}},
+        tabs,
         h('p',null,t('仅采集开启后通过隐私检查的本项目用户短消息，最多保留 96 条、14 天。复核会把不同会话的原文发给 JEV，可能产生费用。不读取旧会话；逐条确认才写入。',
           'Only new, privacy-screened short user messages from this project are collected (up to 96 for 14 days). Review sends original text across sessions to JEV and may incur costs. No history scanning. Only approved items are saved.')),
         data&&h('strong',null,!enabled?t('采集关闭。开启后仅手动复核会发送原文，自动复核需另行授权。','Collection off. Only manual review sends text unless you separately enable automatic review.'):
           data.automatic?t('采集已开启 · 自动复核已开启','Collection on · Automatic review on'):t('采集已开启 · 仅手动复核','Collection on · Manual review only')),
         h('div',{style:row},data&&(!enabled?button(t('允许本项目采集，手动复核','Allow collection for manual review'),'configure',{enabled:true}):
-            clearing?h('div',{style:row},t('清空项目的未确认信号、建议和拒绝记录，保留已保存记忆。','Clear pending evidence, suggestions and dismissals for this project. Saved memories remain.'),
+            clearing?h('div',{style:row},t('清空项目的未确认信号、建议、学习历史和拒绝记录，保留已保存记忆。','Clear evidence, suggestions, review history and dismissals. Saved memories remain.'),
               button(t('确认关闭并清空','Confirm and clear'),'configure',{enabled:false}),h('button',{type:'button',onClick:()=>setClearing(false)},t('取消','Cancel'))):
             h('button',{type:'button',disabled:busy,onClick:()=>setClearing(true)},t('关闭并清空…','Disable and clear…'))),
           enabled&&button(t('复核新信号','Review new evidence'),'review'),button(t('刷新','Refresh'),'list')),
