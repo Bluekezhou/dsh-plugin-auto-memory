@@ -4,6 +4,7 @@ import {createNativeWorker,createGate,installGate,gates,WORKER_TIMEOUT_MS} from 
 import {MAX_REJECTIONS} from './proposal.js';
 import {FINALIZE_MS} from './memory-tools.js';
 import { toolHost } from './fixtures/tool-host.js';
+import {assertObjectJsonSchema} from '@deepseek-ai/dsh-tools';
 
 const row={id:'s3',kind:'user',text:'命名规则使用纯中文。',source:{seq:3}};
 const save={action:'save',text:'命名规则使用纯中文。',tags:['命名'],sources:[{id:'s3',quote:'使用纯中文'}]};
@@ -14,6 +15,7 @@ function harness(handler,{selected=false,signal,dispose=async()=>{},current=()=>
   const tools={guard:g=>{guards.push(g);return ()=>{const i=guards.indexOf(g);if(i>=0)guards.splice(i,1);};}};
   const registry={bind(id,b){assert(!caps.has(id));caps.set(id,b);events.push('bind');return ()=>{caps.delete(id);events.push('unbind');};}};
   const subagents={async startActivation(req){events.push('start');childIds.push(req.childId);
+    assertObjectJsonSchema(req.outputSchema);
     // The child is created inside startActivation; the host's agent/created attaches the staged gate to its tools.
     await created({agent:{session:{id:req.childId},ctx:{get:()=>tools}}});assert.equal(req.provider,'spawn');assert.equal(req.agentPreset,'auto-memory-organizer');assert.equal(req.delivery,'caller');assert.equal(req.parent,parent);assert.deepEqual(req.agentOptions,{provider:'route',model:'model'});assert(req.outputSchema.type==='object');assert.equal(req.maxDepth,1);
     const b=caps.get(req.childId);assert(b);return {childId:req.childId,result:Promise.resolve().then(()=>handler(JSON.parse(req.prompt[0].text),b)),dispose:async()=>{events.push('dispose');await dispose();}};
@@ -160,9 +162,17 @@ test('native memo gate requires opened trigger, supports several changes and ref
     assert.match(task.limits,/working agreements/);
     assert.match(h.structured(proposal),/Invalid memo batch/);
     await open(b);assert.equal(h.structured(proposal),undefined);
+    assert.match(h.structured({operations:Array(6).fill(proposal.operations[0])}),/response-shape/);
     assert.match(h.structured({operations:[{...proposal.operations[1],id:'other'}]}),/update-target-mismatch/);
     return done(proposal);
   },{extra:{triggerSeq:3,autoMemo:true}});
   const r=await h.run();assert.equal(r.action,'memo');assert.deepEqual(r.operations.map(o=>o.action),['save','retire']);
   assert.deepEqual(r.operations[0].tags,['自动备忘','约束']);
+});
+
+test('activation rejection is distinct from an empty memo and does not leak host errors',async()=>{
+  const ctx={get:()=>({startActivation:async()=>{throw Error('private host details');}})};
+  const run=createNativeWorker(ctx,{bind:()=>()=>{}});
+  const result=await run({text:row.text,evidence:{path:'/session/test'},options:{parent:{},triggerSeq:3,provider:'p',model:'m',autoMemo:true}});
+  assert.deepEqual(result,{action:'skip',reason:'activation-error'});
 });

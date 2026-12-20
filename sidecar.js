@@ -36,7 +36,7 @@ function verified(row,session,event,id) {
     ['user','assistant','tool'].includes(s.kind) && s.sessionId===session.id && Number.isSafeInteger(s.seq) && s.seq>=0 && s.seq<=event.seq &&
     session.isOwnSeq?.(s.seq)===true && hash(row.text)===s.sha256;
 }
-const diagnostics=new Map([['transport','会话模型调用失败或响应流未正常结束'],['empty-output','会话模型没有返回可用文本'],['timeout','会话模型提取超时'],['truncated','会话模型输出超过提取限制或被截断'],['invalid-json','会话模型输出不是有效的 JSON'],['unsupported-action','会话模型返回了不支持的记忆操作'],['invalid','记忆提案的格式、选项或引用未通过校验'],['worker-error','读取或处理记忆证据失败'],['unavailable','会话模型不可用']]);
+const diagnostics=new Map([['transport','会话模型调用失败或响应流未正常结束'],['empty-output','会话模型没有返回可用文本'],['timeout','会话模型提取超时'],['truncated','会话模型输出超过提取限制或被截断'],['invalid-json','会话模型输出不是有效的 JSON'],['unsupported-action','会话模型返回了不支持的记忆操作'],['invalid','记忆提案的格式、选项或引用未通过校验'],['activation-error','记忆子代理启动失败'],['worker-error','读取或处理记忆证据失败'],['unavailable','会话模型不可用']]);
 
 export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAnalysis,features,worker=createNativeWorker(ctx,registry),sessionReader,evidenceFor=buildEvidence,deadlineMs=WORKER_TIMEOUT_MS+30000}) {
   // The outer deadline must outlive the worker's own timeout plus log reading, so
@@ -154,9 +154,18 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         const result=await worker({text:input,evidence:material,known,options:{autoProject,autoMemo,latestAssistantSeq:base.latestAssistantSeq,parent:agent,triggerSeq:event.seq,provider:route.provider,model:route.model,llm:ctx.get('llm'),signal:taskSignal,isCurrent:alive,onInvalid:d=>{extraction=d;},onStats:d=>{stats=d;}}});
         taskSignal.throwIfAborted();if(!alive())return;
         if(result && (Object.hasOwn(result,'scope') || Object.hasOwn(result,'scopeSource')))throw Error();
+        const failedExtraction=async()=>{
+          code=diagnostics.has(result?.reason)?result.reason:'invalid';
+          const reason=['transport','timeout','unavailable','activation-error'].includes(code)?'model-unavailable':'model-invalid';
+          await receipt(`未保存：${diagnostics.get(code)}（${code}）。`,'failed',reason,undefined,code==='invalid'?extraction:undefined);
+        };
         if(autoMemo){
           // The automatic path never enters the interactive selection/preview flow.
-          if(result?.action!=='memo'||!result.operations?.length){analysis('skipped','no-evidence');return;}
+          if(result?.action==='skip' && ['no-evidence','duplicate','non-durable'].includes(result.reason)){
+            analysis('skipped',result.reason);return;
+          }
+          if(result?.action!=='memo'||!Array.isArray(result.operations)||result.operations.length>5)return failedExtraction();
+          if(!result.operations.length){analysis('skipped','memo-empty');return;}
           const operations=[];
           for(const op of result.operations){
             const sources=[];
@@ -181,8 +190,7 @@ export function createSidecar({ctx,store,ensureReady,deliver,taskUI,signal,onAna
         if(!['save','update'].includes(result?.action)){
           const reason=result?.action==='skip' && ['duplicate','no-evidence','non-durable'].includes(result.reason)?result.reason:null;
           if(reason){await receipt({duplicate:'记忆 Agent 判断已有相同内容，本次未新增。','non-durable':'未保存：这不是需要长期保留的约定。','no-evidence':'未保存：没有取得足够的可核对材料。'}[reason],'skipped',reason);return true;}
-          code=diagnostics.has(result?.reason)?result.reason:'invalid';
-          await receipt(`未保存：${diagnostics.get(code)}（${code}）。`,'failed',['transport','timeout','unavailable'].includes(code)?'model-unavailable':'model-invalid',undefined,code==='invalid'?extraction:undefined);return true;
+          await failedExtraction();return true;
         }
         if(!Array.isArray(result.sources)||!result.sources.length||result.sources.length>4||!isSafe(result.text)||!isEvidenceText('assistant',result.text))throw Error();
         const sources=[];

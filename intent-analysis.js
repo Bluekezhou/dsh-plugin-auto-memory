@@ -31,12 +31,12 @@ const ENUMS = {
 export const validPair = (stage, outcome) => typeof stage === 'string' && Object.hasOwn(OUTCOMES, stage) && OUTCOMES[stage].includes(outcome);
 const whole = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
 const plain = x => x !== null && typeof x === 'object' && !Array.isArray(x);
-const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify', 'no-store', 'confirm-maintenance'], reason: [...ENUMS.reason, 'ambiguous_scope', 'private', 'no_store', 'dependent_assent', 'safer_operation'],
+const V2_ENUMS = { ...ENUMS, action: [...ENUMS.action, 'scope-clarify', 'no-store', 'confirm-maintenance'], reason: [...ENUMS.reason, 'ambiguous_scope', 'private', 'no_store', 'dependent_assent', 'safer_operation', 'memo-empty'],
   intent: ['maintain', 'forget', 'lookup'], scope: SCOPE_KEYS, scopeSource: ['explicit', 'default', 'uncertain', 'confirmed'] };
 const validScores = (x, keys) => plain(x) && keys.every(k => Object.hasOwn(x, k) && Number.isFinite(x[k]) && x[k] >= 0 && x[k] <= 1);
 const numeric = { count: 1000000, elapsedMs: 86400000, steps: 1000, calls: 1000, rejections: 1000 };
 // Why a semantic extraction failed (the sidecar receipt code); never model text.
-export const MAINTAIN_CODES = Object.freeze(['transport','empty-output','timeout','truncated','invalid-json','unsupported-action','invalid','worker-error','unavailable']);
+export const MAINTAIN_CODES = Object.freeze(['transport','empty-output','timeout','truncated','invalid-json','unsupported-action','invalid','activation-error','worker-error','unavailable']);
 const isRef = s => typeof s === 'string' && s.length === 24 && /^[0-9a-f]+$/.test(s);
 const failures = ['timeout','aborted','http','network','invalid_response','configuration','unknown'];
 const diagnosticEvent = r => r.stage === 'route' && r.outcome === 'classified' && r.action === 'unavailable';

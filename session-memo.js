@@ -7,7 +7,9 @@ import { isEvidenceText } from './evidence.js';
 const categories = ['职责','约束','决策','目标','偏好'];
 const str = {type:'string'};
 const obj = (properties,required) => ({type:'object',additionalProperties:false,properties,required});
-export const memoSchema = obj({operations:{type:'array',maxItems:5,items:obj({
+// DSH's structured output subset rejects maxItems before child activation.
+// validateMemos enforces the limit both at the tool gate and after completion.
+export const memoSchema = obj({operations:{type:'array',items:obj({
   action:{type:'string',enum:['save','update','retire']}, category:{type:'string',enum:categories},
   text:str, id:str, expectedVersion:{type:'integer'},
   sources:{type:'array',items:obj({id:str,quote:str},['id','quote'])},

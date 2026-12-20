@@ -14,10 +14,10 @@ import {meta,setMeta} from './library/meta.js';
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const rule='本会话只做只读检查。';
 const auto={action:'maintain',scope:'session',scopeSource:'default',autoMemo:true};
-function fixture(t){
+function fixture(t,worker){
   const dir=mkdtempSync(join(tmpdir(),'dsh-auto-memo-'));
   t.after(()=>{assert.equal(dirname(realpathSync(dir)),realpathSync(tmpdir()));rmSync(dir,{recursive:true});});
-  const hooks={},notices=[],agents=new Map(),sent=[],log=[];
+  const hooks={},notices=[],agents=new Map(),sent=[],log=[],analysis=[];
   const session={id:'memo-test',header:{cwd:dir},isOwnSeq:()=>true,log,append(type,data,opts){log.push({type,data,seq:log.length,...opts});}};
   const agent={session,model:{current:()=>({provider:'p',model:'m'})}};agents.set(session.id,agent);
   const services={profileContext:{dir},agents};
@@ -26,18 +26,38 @@ function fixture(t){
   const reader=registerMemory(ctx,null,async rows=>rows,()=>({}),{
     classifyIntent:async(text,opts)=>{sent.push(opts.activeMemos);return auto;},
     deliver:(...a)=>notices.push(a),taskUI:(...a)=>notices.push(a),
-    worker:async({text,known,options})=>{
+    analysisSink:line=>analysis.push(JSON.parse(line.slice(line.indexOf('{')))),
+    worker:worker??(async({text,known,options})=>{
       assert.equal(options.autoMemo,true);
       if(text==='没有足够证据')return {action:'clarify',question:'要保存吗？'};
       const op={action:known.length?(text==='之前的限制已取消'?'retire':'update'):'save',text,tags:['自动备忘','约束'],sources:[{id:'e1',quote:text}]};
       if(known.length)Object.assign(op,{id:known[0].id,expectedVersion:known[0].version});
       return {action:'memo',operations:[op]};
-    }
+    })
   },storage);
   let seq=0;
   const say=(text,kind='user')=>hooks['session/event'](session,{type:'user/message',surfaceOp:'append',seq:++seq,data:{id:`m${seq}`,role:'user',source:{kind},content:[{type:'text',text}]}});
-  return {ctx,session,agent,reader,say,sent,notices,log,db:fn=>storage.store(key,true,fn)};
+  return {ctx,session,agent,reader,say,sent,notices,log,analysis,db:fn=>storage.store(key,true,fn)};
 }
+
+test('silent memo preserves extraction failure codes without prompting or logging content',async t=>{
+  for(const [result,outcome,reason,code] of [
+    [{action:'skip',reason:'activation-error'},'failed','model-unavailable','activation-error'],
+    [{action:'skip',reason:'timeout'},'failed','model-unavailable','timeout'],
+    [{action:'skip',reason:'worker-error'},'failed','model-invalid','worker-error'],
+    [{action:'skip',reason:rule},'failed','model-invalid','invalid'],
+    [{action:'skip',reason:'no-evidence'},'skipped','no-evidence'],
+    [{action:'memo',operations:[]},'skipped','memo-empty'],
+  ]){
+    const h=fixture(t,async()=>result);
+    await h.say(rule);
+    const last=h.analysis.at(-1);
+    assert.deepEqual([last.stage,last.outcome,last.reason,last.code],['maintain',outcome,reason,code]);
+    assert.ok(!JSON.stringify(h.analysis).includes(rule));
+    assert.deepEqual(h.notices,[]);
+    assert.deepEqual(h.reader.readPinned(h.session),[]);
+  }
+});
 
 test('silent session-only create, replace, archive; no prompts or generic recalls; replay and compaction',async t=>{
   const h=fixture(t),{reader,session,agent,log}=h;
