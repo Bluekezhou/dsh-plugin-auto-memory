@@ -484,10 +484,17 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
 
   // A refused wake-up spends no model call. The rejected reminder never reaches the
   // history, so the reason is appended in its place.
-  const refuse = (session, outcome, scope, reason) => {
+  const refuse = (session, outcome, scope, reason, reminder) => {
     journal({ outcome, trigger: 'schedule', scope, gate: reason });
     try {
-      session.append('user/message', { id: randomUUID(), role: 'user', source: { kind: 'auto-memory', form: 'dream-skip' },
+      const source = { kind: 'auto-memory', form: 'dream-skip' };
+      // A rejected pre-step never admits the schedule message. Bind only a
+      // successful no-op to its delivery for session-link's receipt check.
+      if (reason === 'no-change' && reminder?.id && isDreamReminder(reminder)) {
+        source.gate = reason;
+        source.scheduleMessageId = reminder.id;
+      }
+      session.append('user/message', { id: randomUUID(), role: 'user', source,
         content: [{ type: 'text', text: `【记忆整理】${day(now())} 未执行：${GATE_TEXT[reason] ?? reason}。` }] }, { surfaceOp: 'append' });
     } catch { /* the journal still records the refusal */ }
     return { kind: 'reject' };
@@ -527,7 +534,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
           if(verdict.ok && policy && (!policy.dreamBudget() || !policy.reserve('dream',key)))verdict={ok:false,reason:'budget'};
         }
         catch { verdict = { ok: false, reason: 'retry-later' }; }
-        if (!verdict.ok) return refuse(session, 'skipped', scope, verdict.reason);
+        if (!verdict.ok) return refuse(session, 'skipped', scope, verdict.reason, reminder);
         if(policy)reserved.add(session.id);
       }
     }

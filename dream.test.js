@@ -141,8 +141,11 @@ test('the light gate rejects a scheduled wake-up with nothing to curate and says
   await a.call('dream_status', {});
   await a.call('dream_apply', { summary: 'Already tight.', operations: [] });
   await emit('session/event', a.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } });
-  assert.equal((await preStep(a, [reminder()])).kind, 'reject');
+  assert.equal((await preStep(a, [{ ...reminder(), id: 'm' }])).kind, 'reject');
+  assert.deepEqual(appended.at(-1).data.source, { kind: 'auto-memory', form: 'dream-skip', gate: 'no-change', scheduleMessageId: 'm' });
   assert.match(appended.at(-1).data.content[0].text, /没有变化/);
+  assert.equal((await preStep(a, [{ ...reminder('other task'), id: 'other' }])).kind, 'reject');
+  assert.equal(appended.at(-1).data.source.scheduleMessageId, undefined);
   // A human message in the Dream session is never gated.
   assert.equal((await preStep(a, [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '整理一下' }] }])).kind, 'enter');
   save(store, key, 'Third memory text.', ['c'], 'third memory');
