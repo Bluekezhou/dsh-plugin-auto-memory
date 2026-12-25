@@ -4,11 +4,38 @@ import { createRecallTriggers, registerQueryMemory } from './recall-triggers.js'
 
 const session = (cwd = '/workspace', extra = {}) => ({ header: { cwd, ...extra }, isOwnSeq: n => n > 0 });
 const item = (content, status = 'in_progress') => ({ content, status });
-function fixture() {
-  const t = createRecallTriggers(), s = session(); let seq = 0;
+function fixture(now) {
+  const t = createRecallTriggers(now), s = session(); let seq = 0;
   const send = (type, data, extra = {}) => t.observe(s, { type, data, seq: ++seq, ...extra });
   return { t, s, send, todo: (...todos) => send('todo/write', { todos }), next: (userQuery, knownTopics) => t.select(s, { userQuery, knownTopics }) };
 }
+
+test('only successful injections cool down phase recalls; same-turn repeats stay filtered', () => {
+  let time = 0;
+  const { t, s, next, todo, send } = fixture(() => time);
+  const a = { scope: 'project', text: '测试流程' }, b = { ...a, text: '发布流程' };
+  next('如何测试？');
+  t.injected(s, [a]);
+  todo(item('测试'));
+  assert.equal(next(), undefined);
+  assert.equal(next('如何发布？'), '如何发布？');
+  time = 59999;
+  send('plan/mode', { active: false });
+  assert.equal(next(), undefined);
+  time++;
+  assert.equal(next(), undefined);
+  todo(item('核对版本'));
+  assert.match(next(), /核对版本/);
+  assert.deepEqual(t.unseen(s, [a, b]), [b]);
+  t.injected(s, []);
+  todo(item('发布'));
+  assert.match(next(), /发布/);
+  t.injected(s, [b]);
+  send('turn/start', {});
+  todo(item('发布'));
+  assert.match(next(), /发布/);
+  assert.deepEqual(t.unseen(s, [a, b]), [a, b]);
+});
 
 test('automatic recall follows committed visible phases, not steps, unrelated writes, or history', () => {
   const { todo, next, send } = fixture();

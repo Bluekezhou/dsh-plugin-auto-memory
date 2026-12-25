@@ -1,4 +1,5 @@
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
+import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { isSafe } from './engine.js';
 import { isDreamSession } from './scopes.js';
@@ -26,11 +27,12 @@ function topicsOf(todos) {
 /** Feed own committed DSH session/event envelopes. select() consumes a changed
  * phase synchronously, before any network I/O. No session enumeration, history
  * rescan, model reasoning, assistant text, or raw tool-call payload is used. */
-export function createRecallTriggers() {
+export function createRecallTriggers(now = () => performance.now()) {
   const states = new WeakMap();
   function state(session) {
     let s = states.get(session);
-    if (!s) states.set(session, s = { seq: -1, current: [], previous: [], userTopics: [], mode: null, modeChanged: false, last: '' });
+    if (!s) states.set(session, s = { seq: -1, current: [], previous: [], userTopics: [], mode: null, modeChanged: false, last: '',
+      seen: new Set(), resumeAt: 0 });
     return s;
   }
   function observe(session, e) {
@@ -44,6 +46,8 @@ export function createRecallTriggers() {
       // The native todos projection clears at turn/start. Previous focus may
       // clarify a human follow-up, but cannot itself start an automatic recall.
       s.previous = s.current;
+      s.seen.clear();
+      s.resumeAt = 0;
       s.current = [];
       s.last = '';
     } else if (e.type === 'todo/write') {
@@ -69,11 +73,23 @@ export function createRecallTriggers() {
       const topics = [...new Set([...(focus.length ? focus : s?.previous ?? []), ...(s?.userTopics ?? []), ...tags])].slice(0, 3);
       return topics.length ? `${userQuery}\n相关主题：${topics.join('；')}` : userQuery;
     }
-    if (!changed) return;
+    // Consume rapid phase changes above, rather than replaying them on an unrelated step.
+    if (!changed || now() < s.resumeAt) return;
     const mode = s.mode === true ? '制定计划' : s.mode === false ? '执行计划' : '当前任务';
     return focus.length ? `${mode}：${focus.join('；')}` : mode;
   }
-  return { observe, select, forget: session => states.delete(session) };
+  const fingerprint = row => createHash('sha256').update(JSON.stringify([row.scope, normalize(row.text)])).digest('hex');
+  function unseen(session, hits) {
+    const { seen } = state(session);
+    return hits.filter(row => !seen.has(fingerprint(row)));
+  }
+  function injected(session, hits) {
+    if (!hits.length) return;
+    const s = state(session);
+    for (const row of hits) s.seen.add(fingerprint(row));
+    s.resumeAt = now() + 60_000;
+  }
+  return { observe, select, unseen, injected, forget: session => states.delete(session) };
 }
 
 const queryParams = { type: 'object', additionalProperties: false, required: ['query'],

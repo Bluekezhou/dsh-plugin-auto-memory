@@ -50,8 +50,10 @@ test('spoken follow-up from screenshot enters explicit project extraction withou
  assert.match(h.notices.at(-1),/【项目范围】已新增记忆/);
  assert.deepEqual(h.reader.listProject(h.b.session).rows.map(r=>r.text),[note]);
 });
-test('new active plan item recalls without human input, but unrelated steps do not rescore',async t=>{
+test('successful plan injection suppresses rapid phase changes in that session only',async t=>{
  const h=setup(t);await h.save(h.a,'记住这个项目的测试约定：使用只读验证。','使用只读验证。');await h.todo(h.a,'验证网页权限切换');
  const first=await h.step(h.a);assert.match(first.messages[0].content[0].text,/使用只读验证/);assert.match(h.queries.at(-1).q,/网页权限/);
- await h.step(h.a);assert.equal(h.queries.length,1);await h.todo(h.a,'核对发布版本');await h.step(h.a);assert.equal(h.queries.length,2);
+  await h.step(h.a);assert.equal(h.queries.length,1);await h.todo(h.a,'核对发布版本');
+  assert.deepEqual((await h.step(h.a)).messages,[]);assert.equal(h.queries.length,1);
+  await h.todo(h.b,'核对发布版本');assert.equal((await h.step(h.b)).messages.length,1);assert.equal(h.queries.length,2);
 });
