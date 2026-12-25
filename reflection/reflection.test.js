@@ -20,7 +20,7 @@ function fixture(t) {
     db.exec(`BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY,note_key TEXT UNIQUE NOT NULL,message_id TEXT NOT NULL,text TEXT NOT NULL,tags TEXT NOT NULL)`);
     try { const out=fn(db);db.exec('COMMIT');return out; } catch(e){db.exec('ROLLBACK');throw e;}
   }
-  const env={ctx:{get:name=>name==='workspaceRegistry'?f.registry:null},store,now:()=>f.time,
+  const env={ctx:{get:name=>name==='workspaceRegistry'?f.registry:f.services?.[name]},store,now:()=>f.time,
     features:{library:{visible:()=>!f.hidden},policy:{mode:()=>f.mode,reserve:(k,project)=>{assert.equal(project,key);f.calls.push(k);return f.allow;}}},
     optionsFor:async kind=>{f.calls.push(kind);await f.beforeOptions?.();return {apiKey:'test',baseUrl:'https://example.invalid'};}};
   f.feature=createFeature(env);f.restart=()=>{f.feature=createFeature(env);};
@@ -196,6 +196,77 @@ test('do not restore a matching archived or retired note from observations',asyn
 });
 
 const auto=f=>f.feature.review(f.key,{automatic:true});
+async function enableSynthesis(f){
+  f.requests=[];
+  f.services={agents:{get:()=>({model:{current:()=>({provider:'fixture',model:'batch'})}})},
+    llm:{async *stream({messages,provider,model}){
+      f.requests.push({provider,model,...JSON.parse(messages[0].content[0].text)});
+      await f.during?.();
+      yield {type:'text-delta',text:JSON.stringify(f.answers??[])};
+      yield {type:'finish',reason:{kind:'stop'}};
+    }}};
+  const {route,synthesis}=await f.handle('list');
+  assert.equal(synthesis,false);assert.equal(route,'fixture/batch');
+  assert.ok((await f.handle('configure',{synthesis:true,route:'other/model'})).error);
+  assert.deepEqual(await f.handle('configure',{synthesis:true,route}),{ok:true});
+  f.revision=(await f.handle('list')).revision;
+}
+
+test('batch summary is a proposal, not a quote; confirmation uses only the bound text and evidence',async t=>{
+  const f=fixture(t);await f.enable();f.pair();await enableSynthesis(f);
+  f.add(f.context.session,1,'项目名称应该尽量短一些。');
+  const text='项目标题应简洁明了。';
+  f.answers=[{text,kind:'preference',refs:[1,2,3]}];
+  assert.deepEqual(await f.handle('review'),{status:'reviewed',added:1});
+  assert.deepEqual(f.calls,['reflection']);assert.equal(f.requests.length,1);
+  assert.equal(snapshot(f.db).length,0);f.restart();
+  const {items:[item],history:[h]}=await f.handle('list');
+  assert.equal(h.synthesis,true);assert.equal(h.messages,3);assert.equal(h.added,1);
+  assert.equal(item.synthesized,true);assert.equal(item.evidence.length,3);assert.equal(item.text,text);
+  assert.equal((await f.handle('accept',{token:item.token,text:'伪造内容'})).status,'saved');
+  assert.ok((await f.handle('accept',item)).error);
+  const [saved]=snapshot(f.db);assert.equal(saved.text,text);assert.equal(saved.sources.length,3);
+  assert.equal((await f.handle('review')).status,'empty');
+  f.add(f.a,2,'项目标题不要太长。');f.answers=[{text,kind:'preference',refs:[2,4]}];
+  assert.equal((await f.handle('review')).added,0);assert.deepEqual(f.requests[1].known,[text]);
+  f.hidden=true;f.add(f.b,2,'标题最好较短。');f.answers=[];
+  await f.handle('review');assert.deepEqual(f.requests[2].known,[]);
+});
+
+test('manual synthesis can revisit JEV pairs, and turning it off cannot silently switch automatic providers',async t=>{
+  const f=fixture(t);await f.enable();f.pair();f.kind='none';
+  await f.handle('review');assert.equal(f.sent.length,1);
+  await enableSynthesis(f);await toggle(f);
+  assert.equal((await auto(f)).status,'empty');
+  f.answers=[{text:'项目标题应简洁明了。',kind:'preference',refs:[1,2]}];
+  assert.equal((await f.handle('review')).added,1);
+  assert.deepEqual(f.requests[0].fresh,[1,2]);
+  assert.deepEqual(await f.handle('configure',{synthesis:false}),{ok:true});
+  const list=await f.handle('list');assert.equal(list.automatic,false);assert.deepEqual(list.items,[]);
+  assert.equal((await auto(f)).status,'disabled');assert.equal(f.sent.length,1);
+});
+
+test('automatic synthesis uses only prospectively authorized rows, drains bounded batches and pins model',async t=>{
+  const f=fixture(t);await f.enable();await toggle(f);f.pair();await enableSynthesis(f);
+  f.services.agents.get=()=>undefined;
+  for(let i=2;i<=31;i++)f.add(i%2?f.a:f.b,i,'新约定样例编号 '+i);
+  assert.equal((await auto(f)).status,'reviewed');
+  assert.equal(f.requests[0].rows.length,24);assert.equal(f.requests[0].model,'batch');
+  assert.ok(f.requests[0].rows.every(r=>r.text.startsWith('新约定')));
+  assert.equal((await auto(f)).status,'empty');f.time+=12*3600000;
+  assert.equal((await auto(f)).status,'reviewed');assert.equal(f.requests[1].fresh.length,6);
+  f.time+=12*3600000;assert.equal((await auto(f)).status,'empty');
+});
+
+test('batch cancellation and loss of any cited session invalidate summaries',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);f.pair();
+  f.answers=[{text:'项目标题应简洁明了。',kind:'preference',refs:[1,2]}];
+  await f.handle('review');const [item]=(await f.handle('list')).items;
+  f.feature.forget(f.a);assert.ok((await f.handle('accept',item)).error);
+  f.add(f.a,2);f.during=()=>f.handle('configure',{synthesis:false});
+  assert.equal((await f.handle('review')).status,'cancelled');
+  assert.deepEqual((await f.handle('list')).items,[]);assert.equal(snapshot(f.db).length,0);
+});
 async function toggle(f,automatic=true){
   assert.deepEqual(await f.handle('configure',{automatic}),{ok:true});
   const list=await f.handle('list');

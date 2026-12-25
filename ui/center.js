@@ -66,9 +66,9 @@ function MemoryCenter({sessionId,t,settings=false}) {
   const [failure,setFailure]=React.useState('');
   const lang=t('centerLanguage')==='en'?'en':'zh', zh=lang==='zh';
   const panels=settings?{policy:PolicyPanel,transfer:TransferPanel,evaluation:EvaluationPanel}:
-    {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel,diagnostics:DiagnosticsPanel,workspaces:WorkspacesPanel};
+    {library:LibraryPanel,feedback:FeedbackPanel,reflection:ReflectionPanel};
   const names=settings?(zh?['隐私与预算','备份与迁移','评测与试跑']:['Privacy & limits','Backups','Evaluation']):
-    (zh?['记忆库','召回','学习建议','运行诊断','工作区']:['Library','Recall','Suggestions','Diagnostics','Workspace']);
+    (zh?['记忆库','召回','学习建议']:['Library','Recall','Suggestions']);
   const scopes=zh?{session:t('memoScope'),project:'项目',workspace:'工作区',system:'系统'}:{session:t('memoScope'),project:'Project',workspace:'Workspace',system:'System'};
   const modes=zh?{standard:'标准',explicit:'显式维护',local:'仅本地',paused:'暂停'}:{standard:'Standard',explicit:'Explicit',local:'Local only',paused:'Paused'};
   const dirty=React.useRef(false);
@@ -92,7 +92,7 @@ function MemoryCenter({sessionId,t,settings=false}) {
     return data;
   },[sessionId,t]);
   const call=React.useCallback(async(action,input={})=>{
-    if((page==='diagnostics' && action==='get') || (page==='reflection' && action==='list')){
+    if(page==='reflection' && action==='list'){
       const current=await send('center','open',{},'project');
       setInfo(previous=>previous && {...previous,mode:current.mode});
     }
@@ -103,7 +103,7 @@ function MemoryCenter({sessionId,t,settings=false}) {
     send('center','open',{},'project',ctrl.signal).then(v=>{if(!ctrl.signal.aborted)setInfo(v);},e=>{if(!ctrl.signal.aborted)setFailure(e.message||t('centerError'));});
     return ()=>ctrl.abort();
   },[revision,send,t]);
-  const fixedPages=['policy','reflection','workspaces','diagnostics'];
+  const fixedPages=['policy','reflection'];
   const fixed=fixedPages.includes(page);
   return h('section',{className:settings?'am-center':'am-center am-pane','aria-label':t('centerTitle')},h('style',null,centerCss),
     failure?h('p',{role:'alert'},failure,h('button',{type:'button',onClick:refresh},t('retry'))):!info?h('p',{role:'status'},t('centerLoading')):h(React.Fragment,null,

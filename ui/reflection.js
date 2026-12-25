@@ -10,20 +10,20 @@ function ReflectionHistory({data,t,categories}) {
   const decisions={saved:t('已确认写入','Saved'),duplicate:t('已存在','Already saved'),rejected:t('已拒绝','Dismissed')};
   const ref=([s,m])=>t(`会话${s}·消息${m}`,`S${s}·M${m}`);
   return h('div',null,
-    h('p',{className:'am-muted'},t('保留近 14 天内最近 30 批。编号仅在本批有效；仅一项评分 ≥ 0.90 时才可能生成建议。历史不另存原文。',
-      'Last 30 batches within 14 days. Numbers are batch-local. Exactly one score must reach 0.90. History stores no message text.')),
+    h('p',{className:'am-muted'},t('保留近 14 天内最近 30 批，不另存原文。编号仅在本批有效。JEV 逐对复核仅在一项评分 ≥ 0.90 时才可能生成建议；批量归纳不做配对评分。',
+      'Last 30 batches within 14 days. History stores no message text. Numbers are batch-local. JEV requires exactly one score of at least 0.90. Batch synthesis has no pair scores.')),
     !history.length&&h('p',null,t('暂无批次记录。升级前的复核没有保存评分，无法补录。','No batches recorded. Earlier reviews did not retain scores.')),
     ...history.map(batch=>h('article',{key:batch.batchId,style:{paddingBlock:10}},
       h('small',null,new Date(batch.started).toLocaleString(),' · ',batch.automatic?t('自动','Automatic'):t('手动','Manual'),
-        batch.elapsed!==null?` · ${batch.elapsed} ms`:''),
+        ' · ',batch.synthesis?t('模型批量归纳','Model synthesis'):t('JEV 逐对复核','JEV pair review'),batch.elapsed!=null?` · ${batch.elapsed} ms`:''),
       h('div',null,h('strong',null,outcomes[batch.status]),batch.status==='reviewed'?t(` · 新增 ${batch.added} 条建议`,` · ${batch.added} new suggestions`):null,
         batch.failure&&` · ${errors[batch.failure]??t('未知错误','Unknown error')}`),
-      h('small',null,t(`本批选取 ${batch.messages} 条消息，来自 ${batch.sessions} 个会话，共 ${batch.pairs.length} 对。`,
+      h('small',null,batch.synthesis?t(`本批选取 ${batch.messages} 条消息，来自 ${batch.sessions} 个会话。`,`${batch.messages} messages from ${batch.sessions} sessions.`):t(`本批选取 ${batch.messages} 条消息，来自 ${batch.sessions} 个会话，共 ${batch.pairs.length} 对。`,
         `${batch.messages} messages from ${batch.sessions} sessions, ${batch.pairs.length} pairs selected.`)),
       batch.status==='limited'&&h('p',null,t('请检查「设置 → 工作区记忆 → 隐私与预算」。','Check Settings → Workspace memory → Privacy & limits.')),
-      batch.status==='failed'&&h('p',null,t('请检查工作区记忆的 JEV 配置和网络。已发送的批次不会自动重试。','Check JEV settings and connectivity. Sent batches are not retried automatically.')),
-      batch.status==='unknown'&&h('p',null,t('请刷新核对；缺少结果不代表没有建议。','Refresh to check. A missing result is not a zero score.')),
-      batch.status==='reviewed'&&h('details',null,h('summary',null,t('查看配对、评分与结果','View pairs, scores and results')),
+      batch.status==='failed'&&h('p',null,batch.synthesis?t('请检查开启时绑定的会话模型和网络。已发送的批次不会自动重试。','Check the bound session model and connectivity. Sent batches are not retried automatically.'):t('请检查工作区记忆的 JEV 配置和网络。已发送的批次不会自动重试。','Check JEV settings and connectivity. Sent batches are not retried automatically.')),
+      batch.status==='unknown'&&h('p',null,t('请刷新核对；缺少结果不代表没有建议。','Refresh to check for suggestions. A missing result is inconclusive.')),
+      !batch.synthesis&&batch.status==='reviewed'&&h('details',null,h('summary',null,t('查看配对、评分与结果','View pairs, scores and results')),
         ...batch.pairs.map((p,j)=>h('div',{key:j,style:{marginBlock:10}},
           h('small',null,p.refs.map(ref).join(' → ')),
           h('div',null,h('strong',null,reasons[p.reason]),p.kind&&` · ${categories[p.kind]}`),
@@ -76,7 +76,7 @@ function ReflectionPanel({call,scope,lang}) {
   if(scope!=='project')return h('p',null,t('请选择项目范围以管理跨会话发现。','Select Project to manage cross-session discovery.'));
   const button=(label,action,input)=>h('button',{type:'button',disabled:busy,onClick:()=>run(action,input)},label);
   const row={display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'};
-  const enabled=data?.since!=null;
+  const enabled=data?.since!=null, synthesis=data?.synthesis===true;
   const categories={preference:t('重复偏好','Repeated preference'),correction:t('明确纠正','Correction'),experience:t('用户报告验证的经验','User-reported successful practice')};
   const tabs=(enabled||history)&&h('div',{className:'am-tabs'},
     h('button',{type:'button','aria-pressed':!history,disabled:busy,onClick:()=>setHistory(false)},t('待确认','Pending'),data&&` (${data.items.length})`),
@@ -86,25 +86,37 @@ function ReflectionPanel({call,scope,lang}) {
     error?h('p',{role:'alert'},t('学习历史刷新失败：','History refresh failed: '),error):enabled?h(ReflectionHistory,{data,t,categories}):data&&h('p',null,status.disabled));
   return h('section',{'aria-busy':busy,style:{overflowWrap:'anywhere'}},
     tabs,
-    h('p',null,t('仅采集开启后通过隐私检查的本项目用户短消息，最多保留 96 条、14 天。复核会把不同会话的原文发给 JEV，可能产生费用。不读取旧会话；逐条确认才写入。',
-      'Only new, privacy-screened short user messages from this project are collected (up to 96 for 14 days). Review sends original text across sessions to JEV and may incur costs. No history scanning. Only approved items are saved.')),
+    h('p',null,t('仅采集开启后通过隐私检查的本项目用户短消息，最多保留 96 条、14 天。不读取旧会话。默认发送跨会话原文给 JEV 逐对复核。模型调用可能产生费用；逐条确认才写入。',
+      'Only new, privacy-screened short user messages from this project are collected (up to 96 for 14 days). No history scanning. By default JEV reviews pairs of original messages across sessions. Model calls may incur costs. Only approved items are saved.')),
     data&&h('strong',null,!enabled?t('采集关闭。开启后仅手动复核会发送原文，自动复核需另行授权。','Collection off. Only manual review sends text unless you separately enable automatic review.'):
       data.automatic?t('采集已开启 · 自动复核已开启','Collection on · Automatic review on'):t('采集已开启 · 仅手动复核','Collection on · Manual review only')),
     h('div',{style:row},data&&(!enabled?button(t('允许本项目采集，手动复核','Allow collection for manual review'),'configure',{enabled:true}):
         clearing?h('div',{style:row},t('清空项目的未确认信号、建议、学习历史和拒绝记录，保留已保存记忆。','Clear evidence, suggestions, review history and dismissals. Saved memories remain.'),
           button(t('确认关闭并清空','Confirm and clear'),'configure',{enabled:false}),h('button',{type:'button',onClick:()=>setClearing(false)},t('取消','Cancel'))):
         h('button',{type:'button',disabled:busy,onClick:()=>setClearing(true)},t('关闭并清空…','Disable and clear…'))),
-      enabled&&button(t('复核新信号','Review new evidence'),'review'),button(t('刷新','Refresh'),'list')),
-    enabled&&h('p',null,t('自动复核单独授权，不依赖 Dream。仅发送开启自动复核后采集的原文。新增 20 条、新信号来自 3 个会话或发现纠正线索时，在业务轮次结束或项目 Dream 开始时分批复核，每 12 小时最多一批。关闭自动复核不清空信号，仍可手动复核。',
-      'Automatic review is independent of Dream and only sends messages collected after you enable it. At turn end or project Dream start, 20 new signals, signals from 3 sessions, or a possible correction open a review window. At most one batch per 12 hours. Turning it off keeps signals for manual review.')),
-    enabled&&button(data.automatic?t('关闭自动复核','Disable automatic review'):t('允许自动发送给 JEV 复核','Allow automatic JEV review'),'configure',{automatic:!data.automatic}),
+      button(t('刷新','Refresh'),'list')),
+    enabled&&h('article',{style:{marginBlock:14}},
+      h('strong',null,synthesis?t('批量归纳已开启','Batch synthesis on'):t('批量归纳已关闭 · JEV 逐对复核','Batch synthesis off · JEV pair review')),
+      h('p',null,synthesis?t('已绑定模型：','Bound model: '):t('开启将绑定当前会话模型：','Enabling binds the current session model: '),data.route||t('不可用，请选择模型后刷新。','Unavailable. Select a model and refresh.')),
+      h('p',{className:'am-muted'},t('用批量归纳替代 JEV 逐对评分。每批向绑定模型发送最多 24 条短消息原文和 40 条活跃项目记忆正文，由模型归纳、去重并排除冲突。建议仍需逐条确认。',
+        'Batch synthesis replaces JEV pair scoring. Each batch sends up to 24 original short messages and the text of up to 40 active project memories to the bound model. It summarizes patterns and filters duplicates and conflicts. Each suggestion still needs your approval.')),
+      h('p',{className:'am-muted'},t('手动归纳可使用已采集的消息。自动归纳还需开启自动复核，只使用两个开关都开启后采集的新消息。',
+        'Manual synthesis can use previously collected messages. Automatic synthesis requires automatic review and only uses new messages collected after both options are on.')),
+      synthesis&&h('p',null,t('关闭将清除未确认的归纳建议，并同时关闭自动复核。之后仅手动复核会发送原文给 JEV；自动复核需重新授权。','Turning this off clears pending synthesized suggestions and disables automatic review. Only manual review will send messages to JEV until you authorize automatic review again.')),
+      h('div',{style:row},h('button',{type:'button',disabled:busy||(!synthesis&&!data.route),onClick:()=>run('configure',synthesis?{synthesis:false}:{synthesis:true,route:data.route})},
+        synthesis?t('关闭批量归纳并清除归纳建议','Disable synthesis and clear pending summaries'):
+          data.automatic?t('允许手动和自动批量归纳','Allow manual and automatic synthesis'):t('允许批量归纳','Allow batch synthesis')),
+        button(synthesis?t('手动归纳已采集消息','Synthesize collected messages'):t('复核新信号','Review new evidence'),'review'))),
+    enabled&&h('p',null,t('自动复核单独授权，不依赖 Dream。仅使用开启后采集的新消息。新增 20 条、新信号来自 3 个会话或发现纠正线索时，在业务轮次结束或项目 Dream 开始时分批复核，每 12 小时最多一批。关闭自动复核不清空信号，仍可手动复核。',
+      'Automatic review is independent of Dream and only uses messages collected after you enable it. At turn end or project Dream start, 20 new signals, signals from 3 sessions, or a possible correction open a review window. At most one batch per 12 hours. Turning it off keeps signals for manual review.')),
+    enabled&&button(data.automatic?t('关闭自动复核','Disable automatic review'):synthesis?t('允许自动复核并批量归纳','Allow automatic review with synthesis'):t('允许自动发送给 JEV 复核','Allow automatic JEV review'),'configure',{automatic:!data.automatic}),
     enabled&&data.lastAutomaticAt&&h('p',null,t('上次自动复核：','Last automatic review: '),new Date(data.lastAutomaticAt).toLocaleString()),
     h('p',{role:'status'},busy?t('处理中…','Working…'):notice),error&&h('p',{role:'alert'},error),
     enabled&&h('p',null,t(`已采集 ${data.count} 条 · 待确认 ${data.items.length} 条。确认只新增，不替换旧记忆。`,`${data.count} collected · ${data.items.length} pending. Approval adds a note without replacing existing ones.`)),
     enabled&&data.items.map(item=>h('article',{key:item.token,style:{marginBlock:14}},
-      h('strong',null,categories[item.kind]),
+      h('strong',null,item.synthesized&&t('模型归纳 · ','Model synthesis · '),categories[item.kind]),
       h('p',{style:{whiteSpace:'pre-wrap'}},item.text),
-      h('details',null,h('summary',null,t(`原文依据 · ${item.evidence.length} 个独立会话`,`Evidence · ${item.evidence.length} distinct sessions`)),
+      h('details',null,h('summary',null,item.synthesized?t(`原文依据 · ${item.evidence.length} 条消息`,`Evidence · ${item.evidence.length} messages`):t(`原文依据 · ${item.evidence.length} 个独立会话`,`Evidence · ${item.evidence.length} distinct sessions`)),
         item.evidence.map((ref,i)=>h('p',{key:i,style:{whiteSpace:'pre-wrap'}},new Date(ref.at).toLocaleString(),h('br'),ref.text))),
       h('div',{style:row},button(t('确认写入项目','Save to project'),'accept',{token:item.token}),button(t('拒绝','Dismiss'),'reject',{token:item.token})))));
 }

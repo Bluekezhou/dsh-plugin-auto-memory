@@ -61,13 +61,19 @@ test('rejects failed/malformed responses without echoing service text', async ()
 });
 
 // Drive the actual form callbacks with a minimal per-component hook dispatcher.
-function renderSettings(initial, probe) {
-  let page, states, index;
+function formHooks() {
+  let states, index;
   const react = {
     createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
     useState: value => { const i = index++, local = states; if (!(i in local)) local[i] = value; return [local[i], next => { local[i] = next; }]; },
     useRef: value => react.useState({ current: value })[0], useEffect() {},
   };
+  function draw(fn, props, local) { states = local; index = 0; return fn(props); }
+  return { react, draw };
+}
+function renderSettings(initial, probe) {
+  let page;
+  const { react, draw } = formHooks();
   const posts = [];
   const request = mount(async (_, opts) => {
     const body = JSON.parse(opts.body); posts.push(body);
@@ -75,7 +81,6 @@ function renderSettings(initial, probe) {
     const { stage, ...fields } = body;
     return { ok: true, json: async () => ({ ...initial, [stage]: stage === 'TAG' ? fields : { ...initial[stage], ...fields } }) };
   }, react, component => { page = component; });
-  function draw(fn, props, local) { states = local; index = 0; return fn(props); }
   const state = [initial];
   const section = () => draw(page, { t: k => k, call: request }, state);
   const forms = section().children.filter(c => typeof c?.type === 'function').map(c => {
@@ -418,6 +423,57 @@ test('session memo copy distinguishes conditional maintenance, inactive modes an
   }
   assert.equal(centerHintKey('library','project','standard'),'centerHint');
   assert.equal(centerHintKey('feedback','session','standard'),'centerHint');
+});
+
+test('batch synthesis pins the displayed route, requires separate automatic consent and keeps all evidence', async () => {
+  const { react, draw } = formHooks();
+  const code = await readFile(new URL('./ui/reflection.js', import.meta.url), 'utf8');
+  const { ReflectionPanel, ReflectionHistory } = vm.runInNewContext(`${code}\n({ReflectionPanel, ReflectionHistory})`,
+    { React: react, h: react.createElement });
+  const data = { since: 1, revision: 4, automatic: false, count: 3, items: [] }, posts = [];
+  const call = async (action, input) => {
+    if (action === 'list') return data;
+    posts.push([action, {...input}]);
+    return {ok:true};
+  };
+  const panel = () => draw(ReflectionPanel, {call, scope:'project', lang:'zh'}, [data]);
+  const button = label => nodes(panel(), 'button').find(b => b.children.includes(label));
+  assert.equal(button('允许批量归纳').props.disabled, true);
+  data.route = 'provider/model';
+  data.automatic = true;
+  assert.equal(button('允许手动和自动批量归纳').props.disabled, false);
+  data.automatic = false;
+  await button('允许批量归纳').props.onClick();
+  data.synthesis = true;
+  data.revision++;
+  data.items = [{kind:'preference', synthesized:true, text:'summary', evidence:['a','b','c'].map(text=>({text,at:1}))}];
+  const item = nodes(panel(), 'article').at(-1);
+  assert.match(nodes(item, 'strong')[0].children.join(''), /模型归纳/);
+  assert.deepEqual(nodes(nodes(item, 'details')[0], 'p').map(p=>p.children.at(-1)), ['a','b','c']);
+  await button('允许自动复核并批量归纳').props.onClick();
+  data.automatic = true;
+  data.revision++;
+  assert.match(JSON.stringify(panel()), /同时关闭自动复核/);
+  await button('关闭批量归纳并清除归纳建议').props.onClick();
+  assert.deepEqual(posts, [['configure',{synthesis:true,route:data.route,revision:4}],
+    ['configure',{automatic:true,revision:5}], ['configure',{synthesis:false,revision:6}]]);
+  data.history = [{status:'reviewed',synthesis:true,added:1,messages:3,sessions:2,started:1}];
+  const history = ReflectionHistory({data,t:zh=>zh});
+  assert.match(JSON.stringify(history), /新增 1 条建议/);
+  assert.equal(nodes(history,'details').length, 0);
+});
+
+test('memory center keeps three tabs and retains linked workspace scope',async()=>{
+  const {react,draw}=formHooks();
+  react.useCallback=fn=>fn;
+  const code=await readFile(new URL('./ui/center.js',import.meta.url),'utf8');
+  const MemoryCenter=vm.runInNewContext(`${code}\nMemoryCenter`,{React:react,h:react.createElement,
+    LibraryPanel:()=>{},FeedbackPanel:()=>{},ReflectionPanel:()=>{}});
+  for(const [lang,labels] of [['zh',['记忆库','召回','学习建议']],['en',['Library','Recall','Suggestions']]]){
+    const view=draw(MemoryCenter,{t:()=>lang},['library','project',{scopes:['project','workspace'],mode:'standard'}]);
+    assert.deepEqual(nodes(view,'button').map(b=>b.children[0]),labels);
+    assert.deepEqual(nodes(view,'option').map(o=>o.props.value),['project','workspace']);
+  }
 });
 
 test('memory center uses a native sidebar page and header utility, not a composer dock',()=>{
