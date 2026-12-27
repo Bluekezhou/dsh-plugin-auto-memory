@@ -1,6 +1,6 @@
 # DSH 工作区记忆
 
-仅支持 DSH `0.3.0-rc.1`。查询工具按 Agent 提供，整理与 Dream 预设分别使用官方 `@deepseek-ai/dsh-tool-registry-native`，保留预设隔离、证据绑定与人工确认。四个 Web 接口均由宿主先鉴权，再由插件检查 Peer 的 owner 身份。已有记忆数据无需转换。
+仅支持 DSH `0.4.0-rc.1`。查询工具按 Agent 提供，整理与 Dream 预设分别使用官方 `@deepseek-ai/dsh-tool-registry-native`，保留预设隔离、证据绑定与人工确认。四个 Web 接口均由宿主先鉴权，再由插件检查 Peer 的 owner 身份。已有记忆数据无需转换。
 
 JEV 先判断一条用户消息是否涉及记忆、需要什么动作，以及适用范围。需要写入时，再由维护模型（默认跟随当前会话）提取、宿主核对证据。召回时，JEV 另行判断已有记忆与当前问题的相关性。
 
@@ -192,9 +192,9 @@ journalctl --user --since today -o cat --no-pager -g '^\[memory-intent\].*"reade
 
 记忆整理子代理默认使用当前会话模型，单次最多运行 300 秒，最多 16 次检索（`read_around` 与 `search_session` 合计；参数非法的调用不计数）。检索次数用完或剩余不足 30 秒时，工具会要求模型立即用已读内容提交结论。`search_session` 的 `beforeSeq` 超过触发消息时按触发消息处理。整理期限之外，外层任务再预留 30 秒用于读取会话日志。
 
-任务 JSON 带 `limits`，写明宿主校验用的同一组数字：正文是一条 4–480 字的约定（不是清单），标签 1–6 个、每个不超过 32 字，来源 1–4 条、每条是本轮打开过的原文里 4–240 字的逐字引用，不得带 `scope`/`scopeSource`。校验按模型的习惯放宽而不放松完整性：扁平 schema 里与本动作无关的 `reason`/`question`/`id`/`expectedVersion` 为 null 时忽略（`update` 仍须给出有效目标）；来源超过 4 条只保留前 4 条；每条引用都逐字核对，但同一行只记一次引用（同行的第二条取第一条），与存储层按行去重一致。提案的校验发生在子代理自己的 `structured_output` 调用上（主条目在 `agent/created` 时把 guard 挂到该子代理的 tools 上，子代理结束时摘掉），而不是子代理结束之后：不符合 `limits` 的调用直接作为工具错误返回给**同一个** agent，错误里写明被拒的检查点和该原因对应的具体要求：`note-text` 会区分长度、可执行命令（如 `git push`、`node --test`、`npm run …`、`&&`、`./路径`）、私密文件或标签（如 `.env`、`.ssh`）和凭据，分别提示“压缩到 4–480 字”“用文字描述步骤”“不要提及私密内容”；`source-not-read` 区分引用格式不对和该行未打开。journal 里的检查名不变，只是给模型的提示更准确；`limits` 也提前说明正文不能含命令、凭据或私密文件，模型原地改正后再调一次，已打开的行仍然可引用，不需要重新调查，也不会另起一个子代理。最多纠正 3 次；用完次数或剩余不足 30 秒时放行最后一次调用，由整理结束后的同一套校验给出终局 `invalid` 回执。维护事件新增 `rejections`（被拒次数），`extraction.round` 记录终局时已被拒的次数。
+任务 JSON 带 `limits`，写明宿主校验用的同一组数字：正文是一条 4–480 字的约定（不是清单），标签 1–6 个、每个不超过 32 字，来源 1–4 条、每条是本轮打开过的原文里 4–240 字的逐字引用，不得带 `scope`/`scopeSource`。校验按模型的习惯放宽而不放松完整性：扁平 schema 里与本动作无关的 `reason`/`question`/`id`/`expectedVersion` 为 null 时忽略（`update` 仍须给出有效目标）；来源超过 4 条只保留前 4 条；每条引用都逐字核对，但同一行只记一次引用（同行的第二条取第一条），与存储层按行去重一致。提案的校验发生在子代理自己的 `submit_memory_proposal` 调用上（仅在整理子代理的工具作用域内注册，提交成功后封存结果），而不是子代理结束之后：不符合 `limits` 的调用直接作为工具错误返回给**同一个** agent，错误里写明被拒的检查点和该原因对应的具体要求：`note-text` 会区分长度、可执行命令（如 `git push`、`node --test`、`npm run …`、`&&`、`./路径`）、私密文件或标签（如 `.env`、`.ssh`）和凭据，分别提示“压缩到 4–480 字”“用文字描述步骤”“不要提及私密内容”；`source-not-read` 区分引用格式不对和该行未打开。journal 里的检查名不变，只是给模型的提示更准确；`limits` 也提前说明正文不能含命令、凭据或私密文件，模型原地改正后再调一次，已打开的行仍然可引用，不需要重新调查，也不会另起一个子代理。最多纠正 3 次；用完次数或剩余不足 30 秒时放行最后一次调用，由整理结束后的同一套校验给出终局 `invalid` 回执。维护事件新增 `rejections`（被拒次数），`extraction.round` 记录终局时已被拒的次数。
 
-维护失败事件带有 `code`，取值与回执括号中的代码一致（如 `timeout`、`transport`、`invalid`）；`elapsedMs`、`steps`、`calls` 分别是子代理耗时、模型步数和已计数的检索次数，`rejections` 是 `structured_output` 被门禁退回给模型改正的次数。成功的保存事件也记录这三项。例如 `{"outcome":"failed","reason":"model-unavailable","code":"timeout","elapsedMs":300004,"steps":9,"calls":16}` 表示检索用满后仍未在期限内提交。可用 `journalctl --user -u dsh.service --since today -o cat -g '"stage":"maintain"'` 查看；汇总报告的 `byMaintainCode` 按代码计数，`latency.maintain` 给出耗时分位。旧事件没有这些字段。
+维护失败事件带有 `code`，取值与回执括号中的代码一致（如 `timeout`、`transport`、`invalid`）；`elapsedMs`、`steps`、`calls` 分别是子代理耗时、模型步数和已计数的检索次数，`rejections` 是 `submit_memory_proposal` 被门禁退回给模型改正的次数。成功的保存事件也记录这三项。例如 `{"outcome":"failed","reason":"model-unavailable","code":"timeout","elapsedMs":300004,"steps":9,"calls":16}` 表示检索用满后仍未在期限内提交。可用 `journalctl --user -u dsh.service --since today -o cat -g '"stage":"maintain"'` 查看；汇总报告的 `byMaintainCode` 按代码计数，`latency.maintain` 给出耗时分位。旧事件没有这些字段。
 
 Web 会话中的保存确认、范围和来源选择卡从显示时开始倒数 10 秒。无操作则收起提示，不等同于确认保存、取消或撤回；需要时可重新发起保存。此倒计时不改变飞书卡片。
 
@@ -203,6 +203,10 @@ Web 会话中的保存确认、范围和来源选择卡从显示时开始倒数 
 同一会话同一时间只保留一个待回答的提示：新提示出现时，较早消息里尚未回答的提示会被收回，不再显示失效的按钮。提示的有效期与对应对话步骤一致（撤回、范围和保存确认 5 分钟，取证来源选择 15 分钟），过期后从列表消失。已自动收起的提示在切换会话、界面重绘或刷新页面后不会重新出现（刷新后的记录保存在浏览器标签页的 sessionStorage 中）。
 
 在某个会话里取消不确定的保存或查询提示（保存确认、全局保存确认、选择范围、选择动作）后，30 分钟内同一会话不再弹出同类不确定提示，日志记为 `selection/suppressed`。明确判定的保存、查询以及撤回确认不受影响。
+
+## v0.11.0 — 2026-12-27
+
+- 适配 DSH `0.4.0-rc.1`，不再支持 0.3 系列。新增跨会话学习建议归纳；整理子代理改用专属 submit_memory_proposal 工具校验证据并纠错，Dream 按多目录工作区调度。
 
 ## v0.10.1 · 2026-12-25
 

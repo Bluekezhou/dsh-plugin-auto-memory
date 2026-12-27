@@ -1,5 +1,5 @@
 import {systemGateState} from './dream-evidence.js';
-import { DREAM_PRESET, isDreamSession, projectKey, scopeKeys } from './scopes.js';
+import { DREAM_PRESET, isDreamSession, projectKey, scopeKeys, workspaceProjects } from './scopes.js';
 import { KEY_PATTERN } from './dream-settings.js';
 import { needsDream, readState } from './dream-store.js';
 
@@ -18,7 +18,7 @@ export function timingOf(cadence) {
 }
 
 /** The destination that opens a Dream session: the Dream preset, in a project's own directory. */
-export const dreamTarget = (kind, cwd) => ({ kind, create: { ...(cwd && { cwd }), agentPreset: DREAM_PRESET } });
+export const dreamTarget = (kind, cwd, workspaceId) => ({ kind, create: { ...(workspaceId ? {workspaceId} : cwd && {cwd}), agentPreset: DREAM_PRESET } });
 /**
  * Whether a managed task delivers elsewhere. The Automation page and the schedule tools
  * rewrite a target without the Dream preset (the page keeps it only while the project is
@@ -27,7 +27,8 @@ export const dreamTarget = (kind, cwd) => ({ kind, create: { ...(cwd && { cwd })
  */
 export function lostDreamTarget(item, registered) {
   const target = item?.target;
-  return !!target && target.kind !== 'session' && (target.create?.agentPreset !== DREAM_PRESET || (registered?.cwd !== undefined && target.create?.cwd !== registered.cwd));
+  return !!target && target.kind !== 'session' && (target.create?.agentPreset !== DREAM_PRESET ||
+    target.create?.workspaceId !== registered?.workspaceId || target.create?.cwd !== (registered?.workspaceId ? undefined : registered?.cwd));
 }
 
 /** Whether an event may start a Dream for one partition now. */
@@ -65,7 +66,7 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
 
   const workspaces = () => {
     try {
-      return (ctx.get?.('workspaceRegistry')?.list?.() ?? []).map(w => ({ cwd: w.path, title: String(w.title ?? ''), key: projectKey(w.path) })).filter(w => w.key);
+      return workspaceProjects(ctx.get?.('workspaceRegistry'));
     } catch { return []; }
   };
   const stateOf = key => key==='system'?systemGateState(store,listKeys,now()):store(key,false,db=>readState(db));
@@ -75,7 +76,7 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
   /** Partitions with enough memories to be worth a Dream. */
   function partitions() {
     const stored = new Set(listKeys?.() ?? []);
-    return [{ key: 'system', scope: 'system', title: '系统' }, ...workspaces().filter(w => stored.has(w.key)).map(w => ({ key: w.key, scope: 'project', title: w.title, cwd: w.cwd }))]
+    return [{ key: 'system', scope: 'system', title: '系统' }, ...workspaces().filter(w => stored.has(w.key)).map(w => ({ ...w, scope: 'project' }))]
       .filter(p => activeOf(p.key) >= MIN_ACTIVE);
   }
 
@@ -127,7 +128,7 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
 
   async function create(schedule, config, p) {
     const timing = timingOf(config.cadence);
-    const task = await schedule.create({ title: `整理记忆 · ${p.title}`, prompt: reminderFor(p.scope), timing, target: dreamTarget('new_once', p.cwd) });
+    const task = await schedule.create({ title: `整理记忆 · ${p.title}`, prompt: reminderFor(p.scope), timing, target: dreamTarget('new_once', p.cwd, p.workspaceId) });
     // Without the fallback, or with auto-dream off, the task only serves event-driven and manual runs.
     if (!(config.enabled && config.cadence !== 'off')) {
       try { await schedule.edit({ id: task.id, action: 'update', patch: { active: false } });
@@ -141,7 +142,7 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
   // The page and the tools cannot write the preset back; the service can. Keep the
   // destination kind the owner chose, with the settings a new task gets.
   async function repair(schedule, t, item) {
-    try { await schedule.edit({ id: t.id, action: 'update', patch: { target: dreamTarget(item.target.kind, t.cwd) } });
+    try { await schedule.edit({ id: t.id, action: 'update', patch: { target: dreamTarget(item.target.kind, t.cwd, t.workspaceId) } });
     }
     catch { journal({ outcome: 'task-repair-failed', scope: t.scope }); return false; }
     journal({ outcome: 'task-repaired', scope: t.scope });
@@ -172,7 +173,7 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
           if (t.removed) continue;
           const item = live.get(t.id);
           if (!item) continue;
-          if (lostDreamTarget(item, t)) await repair(schedule, t, item);
+          if (lostDreamTarget(item, p)) await repair(schedule, {...t,...p}, item);
           if ((item.status === 'active') !== active) await schedule.edit({ id: t.id, action: 'update', patch: { active } });
           if (item.kind !== timing.kind) await schedule.edit({ id: t.id, action: 'update', patch: { timing } });
         }
@@ -192,7 +193,8 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
     if (!schedule || !task || task.removed) return 'no-task';
     // The page can change the target between two reconciliations: look right before delivering.
     const item = typeof schedule.view === 'function' ? await schedule.view({ id: task.id }).catch(() => undefined) : undefined;
-    if (lostDreamTarget(item, task) && !await repair(schedule, task, item)) return 'target-unrepaired';
+    const destination = key === 'system' ? task : {...task,...workspaces().find(p => p.key === key)};
+    if (lostDreamTarget(item, destination) && !await repair(schedule, destination, item)) return 'target-unrepaired';
     const result = await schedule.run({ id: task.id });
     const mid=result?.lastDelivery?.messageId;
     if(!result?.code && typeof mid==='string' && mid){

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 
@@ -18,6 +18,32 @@ export const isDreamSession = session => dreamMarks.has(session) ? dreamMarks.ge
 export function projectKey(dir) {
   if (typeof dir !== 'string' || !isAbsolute(dir)) return;
   try { return hash(realpathSync(dir)); } catch { return; }
+}
+
+// A project remains a physical directory, not the union of the workspace's
+// resources. Only a unique main directory can safely launch via workspaceId.
+export function workspaceProjects(registry) {
+  const projects = new Map();
+  const environments = registry?.environments;
+  for (const w of registry?.list?.() ?? []) {
+    try {
+      const main = environments ? environments.mainDirectory(w.defaultEnvironmentId) : w.path;
+      const resources = environments?.get?.(w.defaultEnvironmentId)?.resources ?? [];
+      const directories = new Set([main, ...resources.filter(r => r.kind === 'dir').map(r => r.path)]);
+      for (const cwd of directories) {
+        const key = projectKey(cwd);
+        if (!key) continue;
+        if (projects.has(key)) {
+          projects.set(key, { key, cwd, title: basename(cwd) });
+        } else {
+          const primary = main === cwd;
+          projects.set(key, { key, cwd, title: primary ? String(w.title ?? '') : basename(cwd),
+            ...(primary && environments && w.id ? {workspaceId:w.id} : {}) });
+        }
+      }
+    } catch { /* A removed environment must not hide the remaining projects. */ }
+  }
+  return [...projects.values()];
 }
 
 // The host opens all three files under the *current profile's* private root.

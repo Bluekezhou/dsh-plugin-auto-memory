@@ -1,30 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createNativeWorker,createGate,installGate,gates,WORKER_TIMEOUT_MS} from './native-worker.js';
+import {createNativeWorker,WORKER_TIMEOUT_MS} from './native-worker.js';
 import {MAX_REJECTIONS} from './proposal.js';
-import {FINALIZE_MS} from './memory-tools.js';
+import {FINALIZE_MS,apply,registry} from './memory-tools.js';
+import * as nativeRoot from '@deepseek-ai/dsh-tool-registry-native';
 import { toolHost } from './fixtures/tool-host.js';
 import {assertObjectJsonSchema} from '@deepseek-ai/dsh-tools';
 
 const row={id:'s3',kind:'user',text:'命名规则使用纯中文。',source:{seq:3}};
 const save={action:'save',text:'命名规则使用纯中文。',tags:['命名'],sources:[{id:'s3',quote:'使用纯中文'}]};
-const done=a=>({stopReason:'completed',structured:a});
+const done=a=>({stopReason:'completed',submit:a});
 const known={id:'m-1',version:2,text:'命名规则使用英文。',tags:['命名']};
 function harness(handler,{selected=false,signal,dispose=async()=>{},current=()=>true,extra={}}={}){
-  const parent={session:{id:'parent',header:{}}},caps=new Map(),events=[],guards=[],childIds=[];let created;
-  const tools={guard:g=>{guards.push(g);return ()=>{const i=guards.indexOf(g);if(i>=0)guards.splice(i,1);};}};
+  const parent={session:{id:'parent',header:{}}},caps=new Map(),events=[];
   const registry={bind(id,b){assert(!caps.has(id));caps.set(id,b);events.push('bind');return ()=>{caps.delete(id);events.push('unbind');};}};
-  const subagents={async startActivation(req){events.push('start');childIds.push(req.childId);
-    assertObjectJsonSchema(req.outputSchema);
-    // The child is created inside startActivation; the host's agent/created attaches the staged gate to its tools.
-    await created({agent:{session:{id:req.childId},ctx:{get:()=>tools}}});assert.equal(req.provider,'spawn');assert.equal(req.agentPreset,'auto-memory-organizer');assert.equal(req.delivery,'caller');assert.equal(req.parent,parent);assert.deepEqual(req.agentOptions,{provider:'route',model:'model'});assert(req.outputSchema.type==='object');assert.equal(req.maxDepth,1);
-    const b=caps.get(req.childId);assert(b);return {childId:req.childId,result:Promise.resolve().then(()=>handler(JSON.parse(req.prompt[0].text),b)),dispose:async()=>{events.push('dispose');await dispose();}};
+  const subagents={async startActivation(req){events.push('start');
+    const b=caps.get(req.childId);assert(b);assertObjectJsonSchema(b.parameters);
+    assert(!('outputSchema' in req));assert.equal(req.provider,'spawn');assert.equal(req.agentPreset,'auto-memory-organizer');assert.equal(req.delivery,'caller');assert.equal(req.parent,parent);assert.deepEqual(req.agentOptions,{provider:'route',model:'model'});assert.equal(req.maxDepth,1);
+    const result=Promise.resolve().then(async()=>{
+      const {submit,...result}=await handler(JSON.parse(req.prompt[0].text),b);
+      if(submit!==undefined){try{b.submit(submit);}catch(e){assert.match(e.message,/^(Rejected|Invalid memo batch)/);}}
+      return result;
+    });
+    return {childId:req.childId,result,dispose:async()=>{events.push('dispose');await dispose();}};
   }};
   const evidence=selected?{list:async()=>[{id:'reply',kind:row.kind}],read:async()=>({...row,id:'reply'})}:{path:'/session/opaque.jsonl',around:()=>[row],search:()=>({hits:[{seq:3,kind:row.kind}],nextCursor:null})};
-  // What the child's structured_output call meets: every global guard, with this child's agent.
-  const structured=(a,agent={session:{id:childIds.at(-1)}})=>guards.map(g=>g({agent,name:'structured_output',arguments:a})).find(r=>r!==undefined);
-  const host={get:k=>k==='subagents'?subagents:null,on:(e,f)=>{assert.equal(e,'agent/created');created=f;}};installGate(host);
-  return {caps,events,guards,childIds,structured,run:(args={})=>createNativeWorker(host,registry)({text:'记住命名规则。',known:[known],evidence,options:{parent,signal,triggerSeq:5,isCurrent:current,provider:'route',model:'model',...extra},...args})};
+  const host={get:k=>k==='subagents'?subagents:null};
+  return {caps,events,run:(args={})=>createNativeWorker(host,registry)({text:'记住命名规则。',known:[known],evidence,options:{parent,signal,triggerSeq:5,isCurrent:current,provider:'route',model:'model',...extra},...args})};
 }
 const open=async b=>{for(const r of await b.evidence.around(3,1,0))b.opened.set(r.id,r);};
 test('one native caller-delivered activation: model sees path and trigger, reads on demand, result verified and disposed',async()=>{
@@ -116,43 +118,45 @@ test('null extras from the flat schema are ignored; a second quote from a cited 
   }
 });
 
-test('a bad structured_output call is a tool error for the same child: the gate names the check, counts attempts and goes away with the worker',async()=>{
+test('a bad submission is a tool error for the same child: the gate names the check, counts attempts and goes away with the worker',async()=>{
   const stats=[],invalid=[];const long={...save,text:'命名规则使用纯中文。'.repeat(60)};
   const h=harness(async(_,b)=>{await open(b);
-    assert.match(h.structured(long),/^Rejected \(note-text\): text must be one concise note of 4-480 characters.*Call structured_output again/u);
-    assert.match(h.structured({...save,sources:[{id:'s9',quote:'使用纯中文'}]}),/^Rejected \(source-not-read\): every source id must be a row returned by read_around.*open it with read_around first/u);
-    assert.match(h.structured({...save,text:'命名规则改完后用 git commit 提交。'}),/^Rejected \(note-text\): text must not contain a runnable command.*describe the step in words/u,'a command is reported as a command, not as length');
-    assert.equal(h.structured({action:'skip',reason:'no-evidence'}),undefined,'a skip is never held back');
-    assert.equal(h.structured(long,{session:{id:'another-child'}}),undefined,'another agent is not gated');
-    assert.equal(h.structured(save),undefined,'the corrected call passes');return done(save);},{extra:{onStats:s=>stats.push(s),onInvalid:e=>invalid.push(e)}});
+    assert.throws(()=>b.submit(long),/Rejected \(note-text\): text must be one concise note of 4-480 characters.*Call submit_memory_proposal again/u);
+    assert.throws(()=>b.submit({...save,sources:[{id:'s9',quote:'使用纯中文'}]}),/Rejected \(source-not-read\): every source id must be a row returned by read_around.*open it with read_around first/u);
+    assert.throws(()=>b.submit({...save,text:'命名规则改完后用 git commit 提交。'}),/Rejected \(note-text\): text must not contain a runnable command.*describe the step in words/u);
+    return done(save);},{extra:{onStats:s=>stats.push(s),onInvalid:e=>invalid.push(e)}});
   assert.deepEqual(await h.run(),{...save,sourceIds:['s3']});assert.equal(stats[0].rejections,3);assert.deepEqual(invalid,[]);
-  assert.equal(h.guards.length,0,'the guard is unsubscribed when the worker settles');assert.deepEqual(h.events,['bind','start','unbind','dispose']);
+  assert.equal(h.caps.size,0);assert.deepEqual(h.events,['bind','start','unbind','dispose']);
 });
 test('the gate lets the call through after three corrections or within thirty seconds of the deadline, and the settled verdict reports it',async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const long={...save,text:'命名规则使用纯中文。'.repeat(60)};const invalid=[],stats=[];let seen=0;
-  const h=harness(async(_,b)=>{await open(b);for(let i=1;i<=MAX_REJECTIONS;i++)assert.match(h.structured(long),/^Rejected \(note-text\)/u);
-    assert.equal(h.structured(long),undefined,`after ${MAX_REJECTIONS} corrections the next attempt stands`);return done(long);},{extra:{onInvalid:e=>invalid.push(e),onStats:s=>stats.push(s)}});
+  const h=harness(async(_,b)=>{await open(b);for(let i=1;i<=MAX_REJECTIONS;i++)assert.throws(()=>b.submit(long),/Rejected \(note-text\)/u);
+    assert.deepEqual(b.submit(long),{final:true,accepted:false});return done();},{extra:{onInvalid:e=>invalid.push(e),onStats:s=>stats.push(s)}});
   assert.deepEqual(await h.run(),{action:'skip',reason:'invalid'});assert.deepEqual(invalid,[{round:MAX_REJECTIONS,action:'save',check:'note-text'}]);assert.equal(stats[0].rejections,MAX_REJECTIONS);
-  const late=harness(async(_,b)=>{await open(b);t.mock.timers.tick(WORKER_TIMEOUT_MS-FINALIZE_MS-1000+1000);assert.equal(h.structured(long),undefined,'under thirty seconds left: no correction loop');seen++;return done(save);});
-  assert.equal((await late.run()).action,'save');assert.equal(seen,1);
+  const late=harness(async(_,b)=>{await open(b);t.mock.timers.tick(WORKER_TIMEOUT_MS-FINALIZE_MS+1);assert.deepEqual(b.submit(long),{final:true,accepted:false});seen++;return done();});
+  assert.equal((await late.run()).reason,'invalid');assert.equal(seen,1);
 });
-test('the gate reaches the child from its own scope through agent/created, not from the entry scope; removed with the worker',{skip:!process.env.DSH_INSTALL_DIR},async t=>{
+test('real scoped tools validate and seal a submission, but only successful completion can commit it',{skip:!process.env.DSH_INSTALL_DIR},async t=>{
   const {ctx,createScope,scopeTarget,bindScopeParent}=await toolHost(t);
-  const entryKey={},entry=createScope(ctx,entryKey);installGate(entry.ctx);t.after(()=>entry.dispose());
-  const opened=new Map([['s3',row]]),stats={rejections:0},long={...save,text:'命名规则使用纯中文。'.repeat(60)};
-  const gate=createGate({childId:'child-a',opened,shown:[],alias:new Map(),stats,deadline:Date.now()+300000,isCurrent:()=>true});
-  // A sibling scope (the entry's own tools) would never see the child: the staged gate is what agent/created attaches.
-  const sibling={session:{id:'child-a'}};bindScopeParent(sibling,{});const sib=createScope(ctx,sibling);sib.ctx=sib.ctx;
-  assert.equal(sib.ctx.get('tools').checkGuards({agent:sibling,name:'structured_output',arguments:long}),undefined);
-  gates.set('child-a',gate);
-  const agent={session:{id:'child-a'}};bindScopeParent(agent,{});const child=createScope(ctx,agent);agent.ctx=child.ctx;t.after(()=>child.dispose());
-  await ctx.serial(scopeTarget({},agent),'agent/created',{agent});
-  const so=(a,x=agent)=>child.ctx.get('tools').checkGuards({agent:x,name:'structured_output',arguments:a});
-  assert.match(so(long).reason,/Rejected \(note-text\).*4-480/u);assert.equal(so(save),undefined);
-  assert.equal(so(long,{session:{id:'child-b'}}),undefined,'another agent is not gated');
-  assert.equal(child.ctx.get('tools').checkGuards({agent,name:'read_around',arguments:{}}),undefined,'only structured_output is gated');
-  gate.detach();assert.equal(so(long),undefined,'detached with the worker');gates.delete('child-a');
+  await ctx.plugin(nativeRoot);const key={},pre=createScope(ctx,key);await pre.ctx.plugin(nativeRoot);apply(pre.ctx);t.after(()=>pre.dispose());
+  const parent={session:{id:'parent'}},evidence={path:'/fake',around:()=>[{...row,source:{seq:3,kind:'user',sessionId:'parent'}}],search:()=>({hits:[]})};
+  for(const stopReason of ['completed','aborted','error']){
+    const run=createNativeWorker({subagents:{async startActivation({childId,agentPreset,signal}){
+      const agent={session:{id:childId,header:{agentPreset,origin:'subagent',parentSession:'parent'}}};
+      bindScopeParent(agent,key);const child=createScope(ctx,agent);agent.ctx=child.ctx;
+      await ctx.serial(scopeTarget({},agent),'agent/created',{agent});
+      const call=(name,a)=>ctx.get('tools').get(name,agent).execute(a,{agent,signal});
+      await assert.rejects(call('submit_memory_proposal',save),/source-not-read/);
+      await call('read_around',{seq:3});
+      assert.deepEqual(await call('submit_memory_proposal',save),{accepted:true,final:true});
+      await assert.rejects(call('submit_memory_proposal',long),/unavailable/);
+      return {childId,result:Promise.resolve({stopReason,output:'untrusted'}),dispose:()=>child.dispose()};
+    }}},registry);
+    const r=await run({text:row.text,evidence,options:{parent,triggerSeq:3,provider:'p',model:'m'}});
+    if(stopReason==='completed')assert.deepEqual(r,{...save,sourceIds:['s3']});
+    else assert.equal(r.reason,stopReason==='aborted'?'unavailable':'transport');
+  }
 });
 
 test('native memo gate requires opened trigger, supports several changes and refuses invented owners',async()=>{
@@ -160,10 +164,10 @@ test('native memo gate requires opened trigger, supports several changes and ref
     {action:'retire',id:known.id,expectedVersion:2,sources:save.sources}]};
   const h=harness(async(task,b)=>{
     assert.match(task.limits,/working agreements/);
-    assert.match(h.structured(proposal),/Invalid memo batch/);
-    await open(b);assert.equal(h.structured(proposal),undefined);
-    assert.match(h.structured({operations:Array(6).fill(proposal.operations[0])}),/response-shape/);
-    assert.match(h.structured({operations:[{...proposal.operations[1],id:'other'}]}),/update-target-mismatch/);
+    assert.throws(()=>b.submit(proposal),/Invalid memo batch/);
+    await open(b);
+    assert.throws(()=>b.submit({operations:Array(6).fill(proposal.operations[0])}),/response-shape/);
+    assert.throws(()=>b.submit({operations:[{...proposal.operations[1],id:'other'}]}),/update-target-mismatch/);
     return done(proposal);
   },{extra:{triggerSeq:3,autoMemo:true}});
   const r=await h.run();assert.equal(r.action,'memo');assert.deepEqual(r.operations.map(o=>o.action),['save','retire']);

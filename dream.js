@@ -1,6 +1,6 @@
 import { projectEvidence, currentSupport, systemGateState, acknowledgeEvidence } from './dream-evidence.js';
 import { randomUUID } from 'node:crypto';
-import { DREAM_PRESET, isDreamSession, markDreamSession, projectKey } from './scopes.js';
+import { DREAM_PRESET, isDreamSession, markDreamSession, projectKey, workspaceProjects } from './scopes.js';
 import { isSafe } from './engine.js';
 import {
   acquireLease, applyOperations, expirePending, finishLease, fingerprint, gate, history, holdsLease, listRuns, markUndone, newRunId,
@@ -57,7 +57,7 @@ export function installDream(ctx, { store, listKeys, now = Date.now, log = line 
   const keyOf = (session, scope) => (scope === 'system' ? 'system' : projectKey(session?.header?.cwd));
   const workspaceTitles = () => {
     const titles = new Map();
-    try { for (const w of ctx.get?.('workspaceRegistry')?.list?.() ?? []) { const k = projectKey(w.path); if (k && typeof w.title === 'string') titles.set(k, w.title); } } catch { /* optional */ }
+    try { for (const p of workspaceProjects(ctx.get?.('workspaceRegistry'))) titles.set(p.key, p.title); } catch { /* optional */ }
     return titles;
   };
 

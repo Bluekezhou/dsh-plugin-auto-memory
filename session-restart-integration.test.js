@@ -42,7 +42,7 @@ for(const prefix of ['', '@memory '])test(`${prefix || 'implicit '}post-restart 
       const defs=new Map(),childHooks={};let guard;
       const tools={restrict:r=>assert.deepEqual(r,{allow:[]}),register:def=>defs.set(def.name,def),getAll:()=>[...defs.values()],guard:f=>{guard=f;}};
       const child={session:{id:childId,header:{origin:'subagent',parentSession:parent.session.id,agentPreset}},ctx:{get:key=>key==='tools'?tools:undefined,on:(key,fn)=>{childHooks[key]=fn;}}};
-      created({agent:child});assert.deepEqual([...defs.keys()].sort(),['read_around','search_session']);
+      created({agent:child});assert.deepEqual([...defs.keys()].sort(),['read_around','search_session','submit_memory_proposal']);
       const invoke=async(name,args)=>{const exec={agent:child,name,signal};assert.equal(guard(exec),undefined);lifecycle.push(name);return defs.get(name).execute(args,exec);};
       const result=(async()=>{
         await childHooks['agent/pre-step']({agent:child},async()=>({kind:'enter'}));
@@ -50,14 +50,15 @@ for(const prefix of ['', '@memory '])test(`${prefix || 'implicit '}post-restart 
         const {hits}=await invoke('search_session',{query:'命名规则',beforeSeq:160});assert.deepEqual(hits.map(r=>r.seq),[9,3]);
         const rows=await invoke('read_around',{seq:hits[0].seq,before:6,after:0});assert.equal(rows.find(r=>r.seq===3).text,A);
         const chosen=rows.find(r=>r.text.includes('最终改为'));assert.equal(chosen.text,B);lifecycle.push('result');
-        return {stopReason:'completed',structured:{action:'save',text:chosen.text,tags:['命名规则'],sources:[{id:chosen.id,quote:chosen.text}]}};
+        assert.deepEqual(await invoke('submit_memory_proposal',{action:'save',text:chosen.text,tags:['命名规则'],sources:[{id:chosen.id,quote:chosen.text}]}),{final:true,accepted:true});
+        return {stopReason:'completed',output:[{type:'text',text:'Done.'}]};
       })();
       return {childId,result,dispose:async()=>{lifecycle.push('dispose');}};
     }}};
   const r=registerMemory({get:k=>services[k],on:(k,f)=>{hooks[k]=f;}},()=>[],async rows=>rows,()=>({}),{sessionReader:createSessionReader,
     classifyIntent:async(text)=>{route.push(text);return decision();},deliver:async(_s,_mid,text)=>receipts.push(text)});
   // Simulate a fresh plugin instance: not one historical event reached session/event.
-  await hooks['session/event'](session,history.at(-1));assert.deepEqual(route,[body]);assert.deepEqual(lifecycle,['spawn','read_around','search_session','read_around','result','dispose'],receipts.join(';'));assert.match(receipts.at(-1),/已新增记忆/);
+  await hooks['session/event'](session,history.at(-1));assert.deepEqual(route,[body]);assert.deepEqual(lifecycle,['spawn','read_around','search_session','read_around','result','submit_memory_proposal','dispose'],receipts.join(';'));assert.match(receipts.at(-1),/已新增记忆/);
   assert.deepEqual(persistenceCalls,['flush',['read',0,history.length],'close']);assert.equal(r.listProject(session).total,1);
   const db=new DatabaseSync(join(dir,'auto-memory',`${scopeKeys(session).project}.sqlite`),{readOnly:true});
   try{assert.deepEqual(db.prepare('SELECT text,message_id FROM notes').all().map(x=>[x.text,x.message_id]),[[B,'user-160']]);

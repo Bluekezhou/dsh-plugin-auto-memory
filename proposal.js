@@ -2,7 +2,7 @@ import { isSafe } from './engine.js';
 import { isEvidenceText } from './evidence.js';
 
 // The gate applies these numbers, so the task states them to the model and a
-// rejected structured_output call is told which one it missed. One note is one rule.
+// rejected submit_memory_proposal call is told which one it missed. One note is one rule.
 export const LIMITS = Object.freeze({ textMin: 4, textMax: 480, tagsMin: 1, tagsMax: 6, tagMax: 32, sourcesMin: 1, sourcesMax: 4, quoteMin: 4, quoteMax: 240 });
 export const limitsText = `text: one note of ${LIMITS.textMin}-${LIMITS.textMax} characters, trimmed, describing the rule in words: no runnable commands (such as \`git push\`, \`node --test\`, \`npm run build\`, \`&&\`, \`./script\`), credentials, or private-file references (such as .env or .ssh); tags: ${LIMITS.tagsMin}-${LIMITS.tagsMax}, each 1-${LIMITS.tagMax} characters; sources: ${LIMITS.sourcesMin}-${LIMITS.sourcesMax}, each a literal quote of ${LIMITS.quoteMin}-${LIMITS.quoteMax} characters copied from a row opened in this session; never include scope or scopeSource.`;
 
@@ -23,7 +23,7 @@ const tags = a => Array.isArray(a) && a.length >= LIMITS.tagsMin && a.length <= 
 const key = s => s.normalize('NFKC').toLowerCase().replace(/[.!。！]+$/u, '').trim();
 export const memory = n => n && typeof n.id === 'string' && /^[\w-]{1,64}$/u.test(n.id) && Number.isSafeInteger(n.version) && n.version > 0 && note(n.text) && tags(n.tags);
 
-// What a rejection should tell the model, by check. The structured_output guard
+// What a rejection should tell the model, by check. The submission tool
 // returns it as the tool error so the same agent corrects and calls again.
 const hints = {
   'response-shape': `use only action, text, tags and sources (plus id and expectedVersion for an update); leave other fields out rather than null`,
@@ -49,13 +49,13 @@ const hints = {
   'clarify-question': 'clarify needs a non-empty question of at most 240 characters',
 };
 export const hint = (check, detail) => { const h = hints[check]; return (typeof h === 'string' ? h : h?.[detail]) ?? 'the proposal does not match the required format'; };
-// A structured_output call that fails the gate is returned to the same agent as a
-// tool error this many times; then the call goes through and the worker reports it.
+// A rejected submission is returned to the same agent as a tool error this many
+// times; then the worker issues a final rejection and reports it.
 export const MAX_REJECTIONS = 3;
 
 // Schema validation at the host is structural. This final gate ties every citation
 // to the exact content returned by a read tool in this activation. It runs twice
-// on purpose: in the child's structured_output guard, where a rejection goes back
+// on purpose: in the child's submission tool, where a rejection goes back
 // to the same agent as a tool error, and after the child settles, for the verdict.
 export function validate(a, { opened, known = [], shown = known, alias = new Map() } = {}) {
   // `check` is the stable journal vocabulary; `detail` only selects the hint for the model.

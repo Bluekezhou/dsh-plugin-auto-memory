@@ -9,7 +9,6 @@ import { recallJev } from './jev.js';
 import { installSettings, getModelOptions, readDreamSettings, modifyDreamSettings } from './settings.js';
 import { knownMemos } from './session-memo.js';
 import { createSidecar } from './sidecar.js';
-import { installGate } from './native-worker.js';
 import { createSessionReader } from './session-reader.js';
 import { createForgetDialog } from './forget-dialog.js';
 import { createForgetStore } from './forget-store.js';
@@ -45,7 +44,6 @@ function humanText(m) {
 
 export async function apply(ctx) {
   console.info(`[auto-memory] loaded v${version}${await build().then(id => ` (${id})`, () => '')}`);
-  installGate(ctx);
   const storage = createStorage(ctx);
   installSettings(ctx, storage.getHealth);
   const features=createCenter(ctx,storage,stage=>getModelOptions(ctx,stage));

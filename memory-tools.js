@@ -4,15 +4,15 @@ import { isSafe } from './engine.js';
 export const MEMORY_PRESET_ID='auto-memory-organizer';
 export const name='auto-memory-organizer-tools';
 export const inject=['tools'];
-const active=new Map(), allowed=new Set(['read_around','search_session','structured_output']);
+const active=new Map(), allowed=new Set(['read_around','search_session','submit_memory_proposal']);
 // One activation may spend at most this many retrieval calls. Near the end, or when
 // the activation deadline is close, the tool tells the model to submit instead.
 export const RETRIEVAL_BUDGET=16, FINALIZE_MS=30000;
-const FINALIZE='Submit your result now with structured_output, using only rows you already opened (skip with reason no-evidence if they are insufficient). Do not call read_around or search_session again.';
+const FINALIZE='Submit your result now with submit_memory_proposal, using only rows you already opened (skip with reason no-evidence or submit empty operations if they are insufficient). Do not call read_around or search_session again.';
 const integer=(v,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
 const deny=()=>{throw Error('Memory session is unavailable.');};
 export const registry=Object.freeze({bind(childId,task){
-  if(typeof childId!=='string'||!childId||active.has(childId)||!task?.parent?.session?.id||!integer(task.triggerSeq)||!(task.opened instanceof Map)||typeof task.evidence?.around!=='function'||typeof task.evidence?.search!=='function')throw Error('Invalid or duplicate memory binding.');
+  if(typeof childId!=='string'||!childId||active.has(childId)||!task?.parent?.session?.id||!integer(task.triggerSeq)||!(task.opened instanceof Map)||typeof task.evidence?.around!=='function'||typeof task.evidence?.search!=='function'||typeof task.submit!=='function'||task.parameters?.type!=='object')throw Error('Invalid or duplicate memory binding.');
   const binding={task,calls:0,steps:0,bytes:0,cursors:new Map()};active.set(childId,binding);
   return ()=>{if(active.get(childId)===binding)active.delete(childId);};
 }});
@@ -23,7 +23,7 @@ const output=(schema)=>({schema,render:(_,value)=>[{type:'text',text:JSON.string
 const conversation=k=>['user','assistant','tool'].includes(k);
 function live(child,b,signal){
   const t=b?.task,s=child?.session,h=s?.header;
-  if(!t||active.get(s?.id)!==b||b.child!==child||h?.agentPreset!==MEMORY_PRESET_ID||h.origin!=='subagent'||h.parentSession!==t.parent.session.id||t.signal?.aborted||signal?.aborted||t.isCurrent?.()===false)deny();
+  if(!t||b.final||active.get(s?.id)!==b||b.child!==child||h?.agentPreset!==MEMORY_PRESET_ID||h.origin!=='subagent'||h.parentSession!==t.parent.session.id||t.signal?.aborted||signal?.aborted||t.isCurrent?.()===false)deny();
 }
 function definitions(child,b){
   function check(exec){if(exec?.agent!==child)deny();live(child,b,exec.signal);}
@@ -46,11 +46,13 @@ function definitions(child,b){
       charge();const found=await t.evidence.search(a.query,before,cursor);live(child,b,exec.signal);
       const hits=found.hits.slice(0,8).filter(r=>integer(r?.seq,t.triggerSeq)&&r.seq<before&&conversation(r.kind)).map(r=>({seq:r.seq,kind:r.kind,...(isEvidenceText(r.kind,r.hint)?{hint:r.hint.slice(0,96)}:{})}));
       const nextCursor=integer(found.nextCursor)?found.nextCursor:null;b.cursors.set(key,nextCursor);return {hits,nextCursor};}
+  },{name:'submit_memory_proposal',description:'Submit one proposal using opened evidence. Correct any tool error. On a final receipt, finish with a short reply; no more tools are available.',parameters:b.task.parameters,output:output({type:'object'}),
+    async execute(a,exec){check(exec);const receipt=b.task.submit(a);b.final=true;return receipt;}
   }];
 }
 export function apply(ctx){
   // Preset-level contributions become ancestors of selecting agents. Mask all inherited
-  // capabilities; install the two definitions on the exact child's own scoped context.
+  // capabilities; install the three definitions on the exact child's own scoped context.
   ctx.get('tools').restrict({allow:[]});
   ctx.on('agent/created',({agent})=>{
     const tools=agent.ctx.get('tools');tools.restrict({allow:[]});

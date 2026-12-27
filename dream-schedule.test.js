@@ -23,7 +23,7 @@ function schedule() {
     async run({ id }) { calls.push(['run', id]); const t = tasks.get(id); if (!t) return { id, code: 'schedule_not_found' }; if (t.last === 'now') return { id, code: 'schedule_execution_pending' }; t.last = 'now'; return t; },
     async view({ id }) { return tasks.get(id); } };
 }
-function fixture(t, { config = {}, sessions = [] } = {}) {
+function fixture(t, { config = {}, sessions = [], workspaces } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dream-sched-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const profile = join(root, 'profile'), cwd = join(root, 'p'), thin = join(root, 'thin');
@@ -32,7 +32,7 @@ function fixture(t, { config = {}, sessions = [] } = {}) {
   let clock = 1_800_000_000_000, record = { kind: 'grant', payload: { version: 1, DREAM: { enabled: true, minSessions: 2, ...config } } };
   const headers = sessions.map(([id, createdAt, dir, extra = {}], i) => ({ id, createdAt, cwd: dir ?? cwd, origin: undefined, delegationDepth: 0, ...extra }));
   const ctx = { on(name, fn) { handlers.set(name, [...(handlers.get(name) ?? []), fn]); }, get: k => (k === 'profileContext' ? { dir: profile } : k === 'schedule' ? schedule2 : k === 'credentials' ? { readRecord: async () => record, modifyRecord: async (_n, fn) => (record = await fn(record)) } :
-    k === 'workspaceRegistry' ? { list: () => [{ path: cwd, title: 'P' }, { path: thin, title: 'Thin' }], archivedSessionIds: [] } : k === 'sessionPersistence' ? { list: async () => headers.map(header => ({ header })) } : undefined) };
+    k === 'workspaceRegistry' ? workspaces?.(cwd,thin) ?? { list: () => [{ path: cwd, title: 'P' }, { path: thin, title: 'Thin' }], archivedSessionIds: [] } : k === 'sessionPersistence' ? { list: async () => headers.map(header => ({ header })) } : undefined) };
   const storage = createStorage(ctx), key = projectKey(cwd), thinKey = projectKey(thin);
   const options = { store: storage.store, listKeys: storage.listKeys, readConfig: async () => readDream(record),
     modifyConfig: async change => { const next = await change(readDream(record)); record = { kind: 'grant', payload: { ...record.payload, DREAM: { ...next.config, tasks: next.tasks } } }; },
@@ -77,6 +77,24 @@ test('reconcile keeps one paused task per partition with enough memories and non
   await f.scheduler.reconcile();
   assert.ok([...f.schedule.tasks.values()].every(x => x.status === 'paused'));
   assert.deepEqual(f.lines.filter(l => l.includes('task-created')).length, 2);
+});
+
+test('0.4 Dream deduplicates project paths; only unambiguous main directories target a workspace', async t=>{
+  const rows=[{id:'ws1',defaultEnvironmentId:'env1',title:'P'}];
+  const f=fixture(t,{workspaces:(cwd,thin)=>({list:()=>rows,environments:{
+    mainDirectory:()=>cwd,get:()=>({resources:[{kind:'dir',path:cwd},{kind:'dir',path:thin}]})
+  }})});
+  for(const key of [f.key,f.thinKey]){save(f.store,key,'First memory text.');save(f.store,key,'Second memory text.');}
+  assert.deepEqual(await f.scheduler.reconcile(),{created:2});
+  const [main,secondary]=f.schedule.tasks.values();
+  assert.deepEqual(main.target.create,{agentPreset:DREAM_PRESET,workspaceId:'ws1'});
+  assert.deepEqual(secondary.target.create,{agentPreset:DREAM_PRESET,cwd:f.thinDir});
+  assert.equal(await f.scheduler.manualRun(f.key),'started');
+  assert.equal(main.target.create.workspaceId,'ws1');
+  rows.push({id:'ws2',defaultEnvironmentId:'env2',title:'Also P'});
+  assert.deepEqual(await f.scheduler.reconcile(),{created:0});
+  assert.deepEqual(main.target.create,{agentPreset:DREAM_PRESET,cwd:f.cwd});
+  assert.equal(f.schedule.tasks.size,2);
 });
 
 test('change batches replace only the session threshold after a first Dream',()=>{

@@ -9,7 +9,7 @@ import { registerQueryMemory } from './recall-triggers.js';
 test('manifest and both native preset roots target RC1 only', () => {
   const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
   const manifest = JSON.parse(read('./package.json'));
-  const rc = '0.3.0-rc.1';
+  const rc = '0.4.0-rc.1';
   assert.equal(manifest.engines.dsh, rc);
   for (const pkg of ['@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-tool-registry-native']) {
     assert.equal(manifest.peerDependencies[pkg], rc);
