@@ -23,7 +23,7 @@ function schedule() {
     async run({ id }) { calls.push(['run', id]); const t = tasks.get(id); if (!t) return { id, code: 'schedule_not_found' }; if (t.last === 'now') return { id, code: 'schedule_execution_pending' }; t.last = 'now'; return t; },
     async view({ id }) { return tasks.get(id); } };
 }
-function fixture(t, { config = {}, sessions = [], workspaces } = {}) {
+function fixture(t, { config = {}, sessions = [], workspaces, watch=false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dream-sched-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const profile = join(root, 'profile'), cwd = join(root, 'p'), thin = join(root, 'thin');
@@ -33,15 +33,47 @@ function fixture(t, { config = {}, sessions = [], workspaces } = {}) {
   const headers = sessions.map(([id, createdAt, dir, extra = {}], i) => ({ id, createdAt, cwd: dir ?? cwd, origin: undefined, delegationDepth: 0, ...extra }));
   const ctx = { on(name, fn) { handlers.set(name, [...(handlers.get(name) ?? []), fn]); }, get: k => (k === 'profileContext' ? { dir: profile } : k === 'schedule' ? schedule2 : k === 'credentials' ? { readRecord: async () => record, modifyRecord: async (_n, fn) => (record = await fn(record)) } :
     k === 'workspaceRegistry' ? workspaces?.(cwd,thin) ?? { list: () => [{ path: cwd, title: 'P' }, { path: thin, title: 'Thin' }], archivedSessionIds: [] } : k === 'sessionPersistence' ? { list: async () => headers.map(header => ({ header })) } : undefined) };
-  const storage = createStorage(ctx), key = projectKey(cwd), thinKey = projectKey(thin);
+  let ready,fill;
+  if(watch)ctx.inject=(_,fn)=>{ready=fn;};
+  const storage = createStorage(ctx,watch ? k=>{fill=scheduler.ensureProjectTasks(k);} : undefined), key = projectKey(cwd), thinKey = projectKey(thin);
   const options = { store: storage.store, listKeys: storage.listKeys, readConfig: async () => readDream(record),
     modifyConfig: async change => { const next = await change(readDream(record)); record = { kind: 'grant', payload: { ...record.payload, DREAM: { ...next.config, tasks: next.tasks } } }; },
     now: () => clock, log: l => lines.push(l) };
   const scheduler = installDreamScheduler(ctx, options);
   const registry = async () => Object.keys((await options.readConfig()).tasks);
-  return { scheduler, schedule: schedule2, store: storage.store, key, thinKey, cwd, thinDir: thin, lines, handlers, registry, headers, tick: ms => { clock += ms; }, setConfig: async patch => { record.payload.DREAM = { ...record.payload.DREAM, ...patch }; } };
+  return { scheduler, schedule: schedule2, store: storage.store, key, thinKey, cwd, thinDir: thin, lines, handlers, registry, headers, ready,fill:()=>fill, tick: ms => { clock += ms; }, setConfig: async patch => { record.payload.DREAM = { ...record.payload.DREAM, ...patch }; } };
 }
 const day = 1, hour = 3600_000;
+
+test('project commits fill missing tasks without a turn, rollback, duplicate or wake-up',async t=>{
+  const f=fixture(t,{watch:true});
+  save(f.store,f.key,'First project convention.');
+  const first=f.fill();assert.deepEqual(await first,{created:0});
+  assert.throws(()=>f.store(f.key,true,db=>{db.exec("DELETE FROM notes");throw Error('rollback');}),/rollback/);
+  f.store(f.key,true,db=>db.exec('CREATE TABLE metrics(n INTEGER)'));
+  assert.equal(f.fill(),first);
+  save(f.store,f.key,'Second project convention.');
+  save(f.store,f.key,'Third project convention.');
+  await Promise.all([f.fill(),f.scheduler.reconcile()]);
+  assert.deepEqual(await f.registry(),[f.key]);
+  assert.deepEqual(f.schedule.calls.map(c=>c[0]),['create']);
+  const [id]=f.schedule.tasks.keys();f.schedule.tasks.delete(id);
+  await f.scheduler.reconcile();
+  save(f.store,f.key,'Fourth project convention.');await f.fill();
+  assert.equal(f.schedule.tasks.size,0);
+});
+
+test('startup fills eligible workspaces only when enabled and preserves paused tasks',async t=>{
+  const f=fixture(t,{watch:true,config:{enabled:false}});
+  save(f.store,f.key,'First project convention.');save(f.store,f.key,'Second project convention.');await f.fill();
+  assert.equal(f.schedule.tasks.size,0);
+  await f.setConfig({enabled:true});f.ready();
+  await f.scheduler.ensureProjectTasks(f.thinKey);
+  assert.equal(f.schedule.tasks.size,1);
+  const [task]=f.schedule.tasks.values();task.status='paused';
+  f.ready();save(f.store,f.key,'Third project convention.');await f.fill();
+  assert.equal(task.status,'paused');assert.equal(f.schedule.calls.length,1);
+});
 
 test('the event gate needs auto-dream on, enough memories, time, change and new sessions', () => {
   const base = { active: 3, leaseOwner: null, leaseUntil: null, retryAfter: null, lastDreamAt: 1000, changesSince: 1, lastStatus: 'committed' }, config = { enabled: true, minHours: 24, minSessions: 5 };

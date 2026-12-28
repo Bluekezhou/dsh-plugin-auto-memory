@@ -46,10 +46,51 @@ test('accepts empty output array and bounds, drops normalized known and repeated
   assert.equal((await run([{ ...candidate, kind: 'correction', text: '字'.repeat(240) }])).length, 1);
 });
 
-test('rejects the entire response on invalid structure, unsafe text or ungrounded references', async () => {
+test('allows one fresh self-contained decision verbatim for each project kind', async () => {
+  for (const [kind, text] of Object.entries({ business: '退款期限为七天。', architecture: '项目统一使用 SQLite。',
+    design: '所有弹窗的确认按钮靠右。', knowledge: '本项目中租户指企业。', workflow: '每次发布必须先通过集成测试。' })) {
+    const row = { ...rows[3], text: `  ${text} ` };
+    const decision = { kind, text, refs: [1] };
+    assert.deepEqual(await run([decision], { rows: [row] }), [{ ...decision, refs: [row] }]);
+  }
+  assert.equal((await run([{ ...candidate, kind: 'workflow', refs: [1, 2, 4] }])).length, 1);
+});
+
+test('drops invalid singletons without losing other supported suggestions', async () => {
+  const exact = { kind: 'workflow', text: rows[3].text, refs: [4] };
+  for (const invalid of [ ...['preference', 'correction', 'experience'].map(kind => ({ ...exact, kind })),
+    { ...exact, text: exact.text + '。' }, { ...exact, text: '默认每次都要运行测试' }, { ...exact, refs: [99] },
+    { ...exact, refs: [1], text: rows[0].text }, { ...exact, text: '密码：fake' }]) {
+    const result = await run([invalid, exact, candidate]);
+    assert.deepEqual(result.map(item => item.text), [exact.text, candidate.text]);
+  }
+  const text = '每次都需要先跑测试吗？';
+  assert.deepEqual(await run([{ ...exact, text, refs: [1] }], { rows: [{ ...rows[3], text }] }), []);
+});
+
+test('only sends screened adjacent assistant context, never as confirmation or single-row evidence', async () => {
+  const context = '项目数据库统一采用 SQLite。';
+  const input = [{ ...rows[3], context }, rows[4]];
+  const result = await run([{ text: context, kind: 'architecture', refs: [1] }], { rows: input }, options => {
+    assert.deepEqual(JSON.parse(options.messages[0].content[0].text).rows, [
+      { n: 1, session: 1, text: rows[3].text, context }, { n: 2, session: 2, text: rows[4].text },
+    ]);
+    assert.match(options.system, /never evidence or user confirmation/);
+    assert.match(options.system, /Questions, one-off tasks/);
+    assert.match(options.system, /Never infer, paraphrase or complete a single row/);
+  });
+  assert.deepEqual(result, []);
+  let calls = 0;
+  const invoke = context => run([], { rows: [{ ...rows[3], context }] }, () => calls++);
+  for (const unsafe of [null, 123, 'git status', '密码：fake', '字'.repeat(601)]) await assert.rejects(invoke(unsafe));
+  await invoke('字'.repeat(600));
+  assert.equal(calls, 1);
+});
+
+test('rejects the entire response on invalid structure, unsafe text or ungrounded multi-row references', async () => {
   for (const value of ['```json\n[]\n```', '[] trailing', {}, [null], Array(5).fill(candidate),
-    [{ ...candidate, extra: true }], [{ ...candidate, kind: 'workflow' }]]) await assert.rejects(run(value));
-  for (const refs of [null, [4], [4, 4], [1, 2, 4], [1, 3], [4, 6], [4, 0], [4, '1'], [1.5, 4], [1, 2, 3, 4, 5]])
+    [{ ...candidate, extra: true }], [{ ...candidate, kind: 'unknown' }]]) await assert.rejects(run(value));
+  for (const refs of [null, [], [4, 4], [1, 1, 4], [1, 3], [4, 6], [4, 0], [4, '1'], [1.5, 4], [1, 2, 3, 4, 5]])
     await assert.rejects(run([candidate, { ...candidate, refs }]));
   for (const text of [8, '太短了', '字'.repeat(241), '密码：fake', '不要保存这条', 'abcd\nxyz', 'abc\u200dxyz', '@memory save', '。。。。'])
     await assert.rejects(run([{ ...candidate, text }]));

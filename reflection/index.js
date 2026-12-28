@@ -5,7 +5,7 @@ import {isSafe} from '../engine.js';
 import {applyCurated, normalize} from '../curated-store.js';
 import {retiredTexts, snapshot} from '../dream-store.js';
 import {jevTransport,jevDiagnostic} from '../jev.js';
-import {synthesize} from './synthesize.js';
+import {synthesize,decisionKinds} from './synthesize.js';
 import {historySchema,beginReview,endReview,reviewHistory,pruneHistory,resolveSuggestion} from './history.js';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -15,6 +15,9 @@ const interval = 12 * 3600000;
 const correction = /以后不要|改为|纠正|之前.{0,20}(?:取消|不对|错误)|不是这样|\b(?:correction|instead of|no longer)\b/iu;
 const extension = `
   ${historySchema}
+  CREATE TABLE IF NOT EXISTS reflection_context (id INTEGER PRIMARY KEY, since INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS reflection_reply (signal INTEGER PRIMARY KEY, text TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS reflection_dependencies (token TEXT NOT NULL, signal INTEGER NOT NULL, PRIMARY KEY(token,signal));
   CREATE TABLE IF NOT EXISTS reflection_synthesis (id INTEGER PRIMARY KEY, since INTEGER NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS reflection_summary (token TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, fingerprint TEXT UNIQUE NOT NULL, ids TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS reflection_auto (id INTEGER PRIMARY KEY, since INTEGER NOT NULL, last_at INTEGER, through INTEGER NOT NULL);
@@ -67,6 +70,12 @@ const fingerprint = row => sha(normalize(row.text));
 const source = row => ({sessionId:row.sid,seq:row.seq,sha256:row.digest,kind:'user',quote:row.text});
 const routeName = route => route?.provider && route?.model ? `${route.provider}/${route.model}` : '';
 const synthesisConfig = db => db.prepare('SELECT * FROM reflection_synthesis WHERE id=1').get();
+const contextConfig = db => db.prepare('SELECT since FROM reflection_context WHERE id=1').get();
+const safeReply = text => typeof text==='string' && text.length<=600 && isSafe(text) && isEvidenceText('assistant',text);
+function clearContext(db){
+  db.exec(`DELETE FROM reflection_summary WHERE token IN (SELECT token FROM reflection_dependencies);
+    DELETE FROM reflection_dependencies; DELETE FROM reflection_reply; DELETE FROM reflection_context`);
+}
 
 // Use fresh signals first, keeping room for earlier examples from other sessions.
 function selectWindow(candidates, fresh) {
@@ -78,7 +87,6 @@ function selectWindow(candidates, fresh) {
     if (selected.size===24) break;
     if (!sessions.has(r.sid)) { selected.add(r); sessions.add(r.sid); }
   }
-  if (sessions.size<2) return [];
   for (const r of recent) {
     if (selected.size===24) break;
     selected.add(r);
@@ -88,6 +96,7 @@ function selectWindow(candidates, fresh) {
 
 export function createFeature({ctx,store,now,features,optionsFor}) {
   const running = new Map();
+  const turns = new WeakMap();
   const archived = sid => ctx.get?.('workspaceRegistry')?.archivedSessionIds?.includes(sid) !== false;
   const settings = key => store(key,false,config) ?? disabled;
   const sessionRoute = session => ctx.get?.('agents')?.get?.(session.id)?.model?.current?.();
@@ -98,6 +107,34 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
     const known=notes.reverse().filter(n=>isSafe(n.text) && n.text.length<=512 && isEvidenceText('user',n.text) &&
       features.library.visible(db,n)).slice(0,40).map(n=>n.text);
     return {known,blocked};
+  }
+  // Bind only a live, admitted user message to the final answer of its own turn.
+  // No transcript replay, tool payloads, reasoning blocks or partial answers.
+  function observeTurn(session,e){
+    if(!e || !session || !Number.isSafeInteger(e.seq) || session.isOwnSeq?.(e.seq)!==true)return;
+    if(e.type==='turn/start' || (e.surfaceOp && e.surfaceOp!=='append')){turns.delete(session);return;}
+    if(e.type==='user/message' && e.data?.source?.kind==='user'){
+      turns.delete(session);
+      if(e.surfaceOp==='append' && !e.sourceEventSeqs && !e.data.source.principal)turns.set(session,{seq:e.seq});
+      return;
+    }
+    const turn=turns.get(session);
+    if(!turn || e.seq<=turn.seq)return;
+    if(e.type==='turn/end'){
+      turns.delete(session);
+      if(!turn.reply || e.data?.reason?.kind!=='completed' || archived(session.id) || features.policy.mode(session)!=='standard' || scopeKeys(session)?.project!==turn.key)return;
+      store(turn.key,true,db=>{
+        if(config(db).revision!==turn.revision || !contextConfig(db))return;
+        db.prepare(`INSERT OR IGNORE INTO reflection_reply(signal,text) SELECT id,? FROM reflection_signal
+          WHERE sid=? AND seq=? AND checked<>2 AND observed>?`).run(turn.reply,session.id,turn.seq,contextConfig(db).since);
+      });
+    }else if(e.type==='assistant/message' && turn.key){
+      turn.reply=undefined;
+      const m=e.data?.message;
+      if(e.surfaceOp!=='append' || e.sourceEventSeqs!==undefined || e.data?.interrupted || m?.role!=='assistant' || m.source?.kind!=='model' || m.source.principal!==undefined || !Array.isArray(m.content) || m.content.some(b=>!['text','reasoning'].includes(b?.type)))return;
+      const reply=m.content.filter(b=>b.type==='text').map(b=>b.text).join('\n').trim();
+      if(safeReply(reply) && features.policy.mode(session)==='standard')turn.reply=reply;
+    }
   }
   function observe(session,event,d) {
     const key = scopeKeys(session)?.project;
@@ -114,10 +151,13 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
       db.prepare('INSERT INTO reflection_cursor VALUES(?,?,0) ON CONFLICT(sid) DO UPDATE SET seq=excluded.seq').run(session.id,event.seq);
       db.prepare('INSERT INTO reflection_signal(sid,seq,observed,text,digest) VALUES(?,?,?,?,?)').run(session.id,event.seq,d.observedAt,text,sha(text));
       prune(db);
+      const turn=turns.get(session);
+      if(turn?.seq===event.seq && d.observedAt>contextConfig(db)?.since)Object.assign(turn,{key,revision:config(db).revision});
       return true;
     });
   }
   function forget(session) {
+    turns.delete(session);
     const key = scopeKeys(session)?.project;
     if (!key || !session.id || settings(key).since == null) return;
     running.get(key)?.abort();
@@ -137,6 +177,9 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
       OR second NOT IN (SELECT id FROM reflection_signal)`);
     db.exec(`DELETE FROM reflection_summary WHERE EXISTS (SELECT 1 FROM json_each(reflection_summary.ids)
       WHERE value NOT IN (SELECT id FROM reflection_signal))`);
+    db.exec(`DELETE FROM reflection_reply WHERE signal NOT IN (SELECT id FROM reflection_signal);
+      DELETE FROM reflection_summary WHERE token IN (SELECT token FROM reflection_dependencies WHERE signal NOT IN (SELECT signal FROM reflection_reply));
+      DELETE FROM reflection_dependencies WHERE token NOT IN (SELECT token FROM reflection_summary)`);
     db.prepare('DELETE FROM reflection_skip WHERE until<=?').run(now());
     db.exec(`DELETE FROM reflection_support WHERE signal NOT IN (SELECT id FROM reflection_signal)
       OR fingerprint NOT IN (SELECT fingerprint FROM reflection_pending)`);
@@ -156,6 +199,11 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
       else if (allowed.get(r.sid)) rows.set(r.id,r);
     }
     prune(db);
+    const consent=contextConfig(db);
+    if(consent)for(const reply of db.prepare('SELECT * FROM reflection_reply').all()){
+      const row=rows.get(reply.signal);
+      if(row && row.observed>consent.since && safeReply(reply.text))row.context=reply.text;
+    }
     return rows;
   }
   function evidence(db,rows,item) {
@@ -169,7 +217,7 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
   }
   // Binding the token to the reviewed evidence prevents confirmation of unseen additions.
   const receipt=(item,refs)=>sha(JSON.stringify([item.token, ...refs.map(r=>[r.id,r.digest])]));
-  function batch(db,automatic,claim=false,route) {
+  function batch(db,automatic,claim=false,route,diagnostic) {
     const gate=automatic && automaticConfig(db);
     if (automatic && (!gate || (gate.last_at!=null && now()-gate.last_at<interval))) return [];
     prune(db);
@@ -193,6 +241,7 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
     if (route) {
       const eligible=candidates.filter(r=>open || r.id<=gate.through);
       const window=selectWindow(eligible,eligible.filter(r=>!r.checked));
+      if(diagnostic && !window.length)diagnostic.reason='no-new-signals';
       if(automatic && claim && window.length)db.prepare('UPDATE reflection_auto SET last_at=?,through=? WHERE id=1')
         .run(now(),open?Math.max(gate.through,...arrivals.map(r=>r.id)):gate.through);
       return window;
@@ -226,6 +275,7 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
     if (!permitted()) return {status:'blocked'};
     const controller = new AbortController();
     running.set(key,controller);
+    const skip={};
     let record,route,phase='storage';
     const started=now();
     // Completion updates an existing record only: revocation can clear it even
@@ -240,10 +290,10 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
         if(!active(db))return;
         db.exec(extension);
         route=synthesisConfig(db);
-        const planned=batch(db,automatic,false,route);
+        const planned=batch(db,automatic,false,route,automatic?undefined:skip);
         if(planned.length)return beginReview(db,started,automatic,planned,undefined,!!route);
       });
-      if (!record) return {status:'empty'};
+      if (!record) return {status:'empty',...skip};
       if (await features.policy.reserve('reflection',key) !== true) return finish('limited');
       phase='configuration';
       if(route){
@@ -265,7 +315,7 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
         return store(key,true,db=>{
           const live=current(db), {known,blocked}=comparison(db);
           if(!active(db) || JSON.stringify(known)!==JSON.stringify(input.known) ||
-              input.rows.some(r=>live.get(r.id)?.digest!==r.digest)){
+              input.rows.some(r=>live.get(r.id)?.digest!==r.digest || live.get(r.id)?.context!==r.context)){
             endReview(db,record,now(),'cancelled');return {status:'cancelled'};
           }
           let added=0;
@@ -274,7 +324,10 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
             const hash=fingerprint(p);
             if(!safe(p.text)||blocked.has(normalize(p.text)) || db.prepare(`SELECT 1 FROM reflection_skip WHERE fingerprint=?
               UNION ALL SELECT 1 FROM reflection_pending WHERE fingerprint=?`).get(hash,hash))continue;
-            added+=insert.run(randomUUID(),p.kind,p.text,hash,JSON.stringify(p.refs.map(r=>r.id))).changes;
+            const token=randomUUID();
+            if(!insert.run(token,p.kind,p.text,hash,JSON.stringify(p.refs.map(r=>r.id))).changes)continue;
+            added++;
+            for(const r of input.rows)if(r.context)db.prepare('INSERT INTO reflection_dependencies VALUES(?,?)').run(token,r.id);
           }
           endReview(db,record,now(),'reviewed',null,[{added}]);
           return {status:'reviewed',added};
@@ -341,6 +394,7 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
       return store(key,true,db => {
         if (config(db).revision!==cfg.revision) return stale;
         db.exec(schema+extension);
+        clearContext(db);
         db.exec('DELETE FROM reflection_synthesis; DELETE FROM reflection_summary');
         db.exec('DELETE FROM reflection_auto; DELETE FROM reflection_support; DELETE FROM reflection_history');
         db.exec('DELETE FROM reflection_pending; DELETE FROM reflection_signal; DELETE FROM reflection_cursor; DELETE FROM reflection_skip');
@@ -349,6 +403,18 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
       });
     }
     if (cfg.since==null) return stale;
+    if(action==='configure' && typeof input.context==='boolean'){
+      if(Object.keys(input).some(k=>!['context','revision'].includes(k)))return stale;
+      return store(key,true,db=>{
+        db.exec(extension);
+        if(config(db).revision!==cfg.revision || !synthesisConfig(db) || !!contextConfig(db)===input.context)return stale;
+        running.get(key)?.abort();
+        if(input.context)db.prepare('INSERT INTO reflection_context VALUES(1,?)').run(now());
+        else clearContext(db);
+        db.prepare('UPDATE reflection_config SET revision=? WHERE id=1').run(randomUUID());
+        return {ok:true};
+      });
+    }
     if(action==='configure' && typeof input.synthesis==='boolean' && input.enabled===undefined && input.automatic===undefined){
       const route=sessionRoute(session);
       if(input.synthesis && (!routeName(route) || input.route!==routeName(route)))return stale;
@@ -357,7 +423,7 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
         db.exec(extension);
         if(config(db).revision!==cfg.revision || !!synthesisConfig(db)===input.synthesis)return stale;
         if(input.synthesis)db.prepare('INSERT INTO reflection_synthesis VALUES(1,?,?,?)').run(now(),route.provider,route.model);
-        else db.exec('DELETE FROM reflection_synthesis; DELETE FROM reflection_summary; DELETE FROM reflection_auto');
+        else {clearContext(db);db.exec('DELETE FROM reflection_synthesis; DELETE FROM reflection_summary; DELETE FROM reflection_auto');}
         db.prepare('UPDATE reflection_config SET revision=? WHERE id=1').run(randomUUID());
         return {ok:true};
       });
@@ -387,24 +453,31 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
       if(route){
         const {blocked}=comparison(db);
         for(const p of db.prepare('SELECT * FROM reflection_summary ORDER BY rowid DESC').all()){
+          if(db.prepare('SELECT signal FROM reflection_dependencies WHERE token=?').all(p.token).some(d=>!rows.get(d.signal)?.context))continue;
           const refs=JSON.parse(p.ids).map(id=>rows.get(id));
           if(refs.some(r=>!r) || blocked.has(normalize(p.text)) || fingerprint(p)!==p.fingerprint || !safe(p.text))continue;
           pending.push({...p,synthesized:true,refs,receipt:receipt(p,refs)});
         }
       }
-      if (action==='list') return {...cfg,synthesis:!!route,route:routeName(route??sessionRoute(session)),automatic:!!gate,lastAutomaticAt:gate?.last_at??null,count:rows.size,history:reviewHistory(db,now(),pending.filter(p=>!p.synthesized)),items:pending.map(p => ({token:p.receipt,kind:p.kind,
-        evidence:p.refs.map(r=>({text:r.text,at:r.observed})),earlier:p.refs[0].text,text:p.synthesized?p.text:rows.get(p.second).text.trim(),synthesized:!!p.synthesized}))};
+      if (action==='list') return {...cfg,context:!!contextConfig(db),synthesis:!!route,route:routeName(route??sessionRoute(session)),automatic:!!gate,lastAutomaticAt:gate?.last_at??null,count:rows.size,history:reviewHistory(db,now(),pending.filter(p=>!p.synthesized)),items:pending.map(p => ({token:p.receipt,kind:p.kind,
+        evidence:p.refs.map(r=>({text:r.text,at:r.observed,...(p.synthesized && r.context?{context:r.context}:{})})),earlier:p.refs[0].text,text:p.synthesized?p.text:rows.get(p.second).text.trim(),synthesized:!!p.synthesized}))};
       const item = pending.find(p=>p.receipt===input.token);
       if (!item) return stale;
       const b = item.synthesized ? item : rows.get(item.second);
-      if (item.refs.length<2 || item.refs.length>4 || new Set(item.refs.map(r=>r.sid)).size!==item.refs.length || fingerprint(b)!==item.fingerprint || !Object.hasOwn(kinds,item.kind)) return stale;
+      const distinct=new Set(item.refs.map(r=>item.synthesized?r.id:r.sid));
+      const decision=item.synthesized && decisionKinds.has(item.kind);
+      if(item.refs.length===1 && (!decision || item.text!==item.refs[0].text.trim()))return stale;
+      if (!item.refs.length || item.refs.length>4 || distinct.size!==item.refs.length || fingerprint(b)!==item.fingerprint || (!decision && !Object.hasOwn(kinds,item.kind))) return stale;
       let status = 'rejected';
       if (action==='accept') {
         const id = 'reflection-'+item.token;
         status = applyCurated(db,{action:'save',requestId:id,messageId:id,text:b.text.trim(),tags:['reflection',item.kind],sources:item.refs.map(source)}).status;
       }
       db.prepare('INSERT OR REPLACE INTO reflection_skip VALUES(?,?)').run(item.fingerprint,now()+ttl);
-      if(item.synthesized)db.prepare('DELETE FROM reflection_summary WHERE token=?').run(item.token);
+      if(item.synthesized){
+        db.prepare('DELETE FROM reflection_summary WHERE token=?').run(item.token);
+        db.prepare('DELETE FROM reflection_dependencies WHERE token=?').run(item.token);
+      }
       else resolveSuggestion(db,item.second,status);
       db.prepare('DELETE FROM reflection_pending WHERE token=?').run(item.token);
       db.prepare('DELETE FROM reflection_support WHERE fingerprint=?').run(item.fingerprint);
@@ -412,5 +485,5 @@ export function createFeature({ctx,store,now,features,optionsFor}) {
     });
   }
   ctx.effect?.(()=>()=>{ for(const controller of running.values())controller.abort(); running.clear(); });
-  return {observe,forget,review,handle};
+  return {observeTurn,observe,forget,review,handle};
 }

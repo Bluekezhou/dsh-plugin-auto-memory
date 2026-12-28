@@ -246,6 +246,77 @@ test('manual synthesis can revisit JEV pairs, and turning it off cannot silently
   assert.equal((await auto(f)).status,'disabled');assert.equal(f.sent.length,1);
 });
 
+test('one session can supply separate messages for a manual summary and confirmed sources',async t=>{
+  const f=fixture(t);await f.enable();f.add(f.a);
+  f.add(f.a,2,'新页面也要使用简短的项目标题。');
+  assert.equal((await f.handle('review')).status,'empty'); // JEV still needs two sessions
+  await enableSynthesis(f);
+  f.answers=[{text:'项目标题应简洁明了。',kind:'preference',refs:[1,2]}];
+  assert.deepEqual(await f.handle('review'),{status:'reviewed',added:1});
+  const {items:[item],history:[entry]}=await f.handle('list');
+  assert.equal(entry.sessions,1);assert.equal(entry.messages,2);
+  assert.deepEqual(await f.handle('review'),{status:'empty',reason:'no-new-signals'});
+  assert.equal(f.requests.length,1);assert.equal(snapshot(f.db).length,0);
+  assert.equal((await f.handle('accept',item)).status,'saved');
+  assert.deepEqual(snapshot(f.db)[0].sources.map(s=>s.seq),[1,2]);
+});
+
+test('single-session synthesis opens at 20 and respects cooldown',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);await toggle(f);
+  f.add(f.a);
+  for(let i=2;i<=19;i++)f.add(f.a,i,'项目规范样例编号 '+i);
+  assert.equal((await auto(f)).status,'empty');assert.deepEqual(f.calls,[]);
+  f.add(f.a,20,'其他页面也应该用短标题。');
+  assert.equal((await auto(f)).status,'reviewed');assert.equal(f.requests[0].rows.length,20);
+  f.add(f.a,21,'以后不要使用过长的标题。');
+  assert.equal((await auto(f)).status,'empty');assert.equal(f.requests.length,1);
+});
+
+const design='趋势图中健康为绿色，缺口为红色。';
+function answered(f,seq,text,reply,extra={}){
+  const send=(type,n,data)=>f.feature.observeTurn(f.a,{type,seq:n,surfaceOp:'append',data});
+  send('user/message',seq,{source:{kind:'user'}});
+  assert.equal(f.add(f.a,seq,text),true);
+  send('assistant/message',seq+1,{message:{role:'assistant',source:{kind:'model'},content:[{type:'reasoning',text:'never sent'},{type:'text',text:reply}]},...extra});
+  send('turn/end',seq+2,{reason:{kind:'completed'}});
+}
+async function setContext(f,context){
+  assert.deepEqual(await f.handle('configure',{context}),{ok:true});
+  const next=await f.handle('list');assert.equal(next.context,context);f.revision=next.revision;
+}
+test('a single decision needs confirmation and saves only verbatim user evidence',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);
+  answered(f,1,design,'默认不应发送助手回复。');
+  f.answers=[{text:design,kind:'design',refs:[1]}];
+  assert.equal((await f.handle('review')).added,1);
+  assert.equal(f.requests[0].rows[0].context,undefined);assert.equal(snapshot(f.db).length,0);
+  const [item]=(await f.handle('list')).items;
+  assert.equal((await f.handle('accept',item)).status,'saved');
+  const [note]=snapshot(f.db);assert.equal(note.text,design);assert.deepEqual(note.sources.map(s=>s.quote),[design]);
+});
+test('context opt-in persists, is prospective, and revocation invalidates pending summaries',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);
+  answered(f,1,'项目需要展示趋势图。','授权之前不可外发。');
+  await setContext(f,true);f.restart();
+  const reply='好的，按这个颜色规范展示。';
+  answered(f,4,design,reply);
+  answered(f,7,'不同页面的颜色保持一致。','字'.repeat(601));
+  answered(f,10,'整体趋势需要显示缺口。','中断回复不可外发。',{interrupted:true});
+  f.answers=[{text:design,kind:'design',refs:[2]}];
+  assert.equal((await f.handle('review')).added,1);
+  assert.deepEqual(f.requests[0].rows.map(r=>r.context),[undefined,reply,undefined,undefined]);
+  const [item]=(await f.handle('list')).items;assert.equal(item.evidence[0].context,reply);
+  await setContext(f,false);assert.deepEqual((await f.handle('list')).items,[]);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM reflection_reply').get().n,0);
+  assert.ok((await f.handle('accept',item)).error);
+});
+test('revoking context cancels a live synthesis and leaves no proposal',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);await setContext(f,true);
+  answered(f,1,design,'将采用红绿配色。');f.during=()=>setContext(f,false);
+  f.answers=[{text:design,kind:'design',refs:[1]}];
+  assert.equal((await f.handle('review')).status,'cancelled');assert.deepEqual((await f.handle('list')).items,[]);
+});
+
 test('automatic synthesis uses only prospectively authorized rows, drains bounded batches and pins model',async t=>{
   const f=fixture(t);await f.enable();await toggle(f);f.pair();await enableSynthesis(f);
   f.services.agents.get=()=>undefined;

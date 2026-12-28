@@ -463,6 +463,45 @@ test('batch synthesis pins the displayed route, requires separate automatic cons
   assert.equal(nodes(history,'details').length, 0);
 });
 
+test('related context requires separate consent and assistant replies never count as evidence', async () => {
+  const { react, draw } = formHooks();
+  const code = await readFile(new URL('./ui/reflection.js', import.meta.url), 'utf8');
+  const { ReflectionPanel, ReflectionHistory } = vm.runInNewContext(`${code}\n({ReflectionPanel, ReflectionHistory})`,
+    { React: react, h: react.createElement });
+  const posts = [], state = [{since:1, automatic:true, revision:7, count:1, items:[]}];
+  let data = state[0];
+  const call = async (action,input) => {
+    if(action==='list') return data;
+    posts.push([action,{...input}]);
+    data = {...data,context:input.context,revision:data.revision+1};
+    return {ok:true};
+  };
+  const panel = (lang='zh') => draw(ReflectionPanel,{call,scope:'project',lang},state);
+  const button = label => nodes(panel(),'button').find(b=>b.children.includes(label));
+  assert.equal(button('允许使用相关上下文'),undefined);
+  data.synthesis = true;
+  assert.match(JSON.stringify(panel()),/相关上下文已关闭.*600 字符.*不回读历史.*已绑定模型.*费用/);
+  assert.match(JSON.stringify(panel()),/1 条用户消息.*按原话.*2–4 条用户消息/);
+  await button('允许使用相关上下文').props.onClick();
+  assert.match(JSON.stringify(panel()),/清除暂存的回复及依赖这些回复的待确认建议/);
+  const kinds = ['business','architecture','design','knowledge','workflow'];
+  data.items = kinds.map(kind=>({kind,token:kind,synthesized:true,text:'decision',evidence:[{at:1,text:'decision',context:'<assistant>'}]}));
+  const items = nodes(panel(),'article').slice(-5);
+  assert.deepEqual(items.map(item=>nodes(item,'strong')[0].children.at(-1)),['业务规则','架构决策','设计决策','项目知识','工作流程']);
+  assert.deepEqual(nodes(items[0],'summary')[0].children,['原文依据 · 1 条用户消息']);
+  assert.deepEqual(nodes(items[0],'p').map(p=>p.children.at(-1)),['decision','decision']);
+  assert.equal(nodes(items[0],'aside')[0].children.at(-1),'<assistant>');
+  assert.match(JSON.stringify(items[0]),/助手回复.*非证据/);
+  assert.match(JSON.stringify(panel('en')),/Evidence · 1 user message".*Assistant reply .*not evidence/);
+  await button('关闭并清除相关上下文').props.onClick();
+  assert.deepEqual(posts,[['configure',{context:true,revision:7}],['configure',{context:false,revision:8}]]);
+  assert.ok(button('允许使用相关上下文'));
+  data.history = [{started:1,status:'reviewed',pairs:[{refs:[],values:{preference:0,correction:0,experience:0}}]}];
+  await button('学习历史').props.onClick();
+  const history = ReflectionHistory(nodes(panel(),ReflectionHistory)[0].props);
+  assert.equal(nodes(history,'span').length,3);
+});
+
 test('memory center keeps three tabs and retains linked workspace scope',async()=>{
   const {react,draw}=formHooks();
   react.useCallback=fn=>fn;

@@ -63,7 +63,7 @@ function probe(root) {
   } finally { unlinkSync(path); }
 }
 
-export function createStorage(ctx) {
+export function createStorage(ctx, onProjectChange) {
   const failures = new Map();
   const getHealth = () => {
     const code = failures.get('init') ?? failures.values().next().value ?? 'ready';
@@ -96,12 +96,16 @@ export function createStorage(ctx) {
       if (!st && !write) { failures.delete(slot); return; }
       if (st) accessSync(file, constants.R_OK | (write ? constants.W_OK : 0));
       const db = new DatabaseSync(file, {readOnly:!write, timeout:1000});
-      let value;
+      let value, changed=false;
       try {
         if (write) db.exec(`BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS notes (
           id INTEGER PRIMARY KEY, note_key TEXT UNIQUE NOT NULL, message_id TEXT NOT NULL,
           text TEXT NOT NULL, tags TEXT NOT NULL)`);
         if (write) { installForgetTracking(db); installDreamTracking(db); }
+        // The existing Dream counter tracks note and protection changes, not
+        // diagnostics, signal collection or ordinary read-side housekeeping.
+        const counter=write && onProjectChange && key.length===64 && db.prepare('SELECT changes_since AS n FROM dream_state WHERE id=1');
+        const before=counter && counter.get().n;
         try { value = operation(db); }
         catch (err) {
           // Quota, stale version, or rejected model input: roll back without
@@ -109,9 +113,11 @@ export function createStorage(ctx) {
           if (err?.code !== 'ERR_SQLITE_ERROR') callbackError = {err};
           throw err;
         }
+        if(counter)changed=counter.get().n>before;
         if (write) db.exec('COMMIT');
       } finally { db.close(); }
       failures.delete(slot);
+      if(changed)try { onProjectChange(key); } catch { /* A committed save must not fail on a scheduler error. */ }
       return value;
     } catch (err) {
       if (callbackError && Object.is(err, callbackError.err)) throw err;

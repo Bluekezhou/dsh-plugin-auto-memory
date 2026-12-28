@@ -152,10 +152,38 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
   const trace = key => { try { const s = store(key, false, db => readState(db)); return s ? { lastDreamAt: s.lastDreamAt, retryAfter: s.retryAfter ?? null } : {}; } catch { return {}; } };
   const unchanged = (key, state) => { const f = fired.get(key); return !!f && now() - f.at < HOLD_MS && f.lastDreamAt === state.lastDreamAt && f.retryAfter === (state.retryAfter ?? null); };
 
+  // Serialize fills with the normal settings reconciliation. A commit arriving
+  // after the current scan must still get a fresh look at the task registry.
+  let tail=Promise.resolve(), disposed=false;
+  ctx.effect?.(()=>()=>{disposed=true;});
+  function serial(fn){
+    tail=tail.then(()=>disposed ? {unavailable:true} : fn()).catch(()=>{
+      journal({outcome:'reconcile-failed'});return {failed:true};
+    });
+    return tail;
+  }
+  function ensureProjectTasks(key){
+    return serial(async()=>{
+      const schedule=ctx.get?.('schedule');
+      if(!schedule?.create)return {unavailable:true};
+      const {config,tasks}=await readConfig();
+      if(!config.enabled || tasks[key] || disposed)return {created:0};
+      let created=0;
+      for(const p of workspaces()){
+        // Never restore tombstones, resume paused tasks or deliver a wake-up here.
+        if((key && key!==p.key) || tasks[p.key] || activeOf(p.key)<MIN_ACTIVE)continue;
+        if(disposed)break;
+        const task=await create(schedule,config,{...p,scope:'project'});
+        await modifyConfig(cur=>({...cur,tasks:{...cur.tasks,[p.key]:task}}));
+        created++;
+      }
+      return {created};
+    });
+  }
+
   // Keep one task per partition, in line with the settings. Overlapping calls share one run.
   function reconcile() {
-    return (running ??= (async () => {
-      try {
+    return (running ??= serial(async () => {
         const schedule = ctx.get?.('schedule');
         if (typeof schedule?.create !== 'function') return { unavailable: true };
         const live = new Map((await schedule.list({ limit: 500 })).items.map(t => [t.id, t]));
@@ -180,11 +208,7 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
         if (Object.keys(created).length) await modifyConfig(cur => ({ ...cur, tasks: { ...cur.tasks, ...created } }));
         reconciledAt = now();
         return { created: Object.keys(created).length };
-      } catch (error) {
-        journal({ outcome: 'reconcile-failed' });
-        return { failed: true };
-      } finally { running = null; }
-    })());
+    }).finally(()=>{running=null;}));
   }
 
   /** Deliver the wake-up now; the session's own light gate decides whether a model is spent. */
@@ -251,12 +275,13 @@ export function createDreamScheduler(ctx, { features, store, listKeys, readConfi
 
   // Reconcile now: after a settings save, or when a run is requested from the settings.
   const force = () => { reconciledAt = 0; listed = null; return reconcile(); };
-  return { reconcile: force, maybeTrigger, manualRun, restore, partitions, diagnose, source, registry: async () => (await readConfig()).tasks };
+  return { reconcile: force, ensureProjectTasks, maybeTrigger, manualRun, restore, partitions, diagnose, source, registry: async () => (await readConfig()).tasks };
 }
 
 /** A finished turn in a business session is when a Dream may start; a Dream's own session never starts one. */
 export function installDreamScheduler(ctx, options) {
   const scheduler = createDreamScheduler(ctx, options);
+  ctx.inject?.(['schedule','workspaceRegistry','credentials'],()=>{void scheduler.ensureProjectTasks();});
   ctx.on('session/event', (session, event) => {
     if (event?.type !== 'turn/end' || event.data?.reason?.kind !== 'completed') return;
     if (isDreamSession(session) || !scopeKeys(session)?.project) return;

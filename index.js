@@ -44,7 +44,8 @@ function humanText(m) {
 
 export async function apply(ctx) {
   console.info(`[auto-memory] loaded v${version}${await build().then(id => ` (${id})`, () => '')}`);
-  const storage = createStorage(ctx);
+  let scheduler;
+  const storage = createStorage(ctx,key=>scheduler?.ensureProjectTasks(key));
   installSettings(ctx, storage.getHealth);
   const features=createCenter(ctx,storage,stage=>getModelOptions(ctx,stage));
   installCenter(ctx,features);
@@ -70,7 +71,7 @@ export async function apply(ctx) {
   }, storage);
   if(reader){registerQueryMemory(ctx,reader.lookup,reader.listProject);await installRestore(ctx,reader.readPinned,reader.snapshot);}
   const dreamOptions={features,store:storage.store,listKeys:storage.listKeys,readConfig:()=>readDreamSettings(ctx),modifyConfig:change=>modifyDreamSettings(ctx,change)};
-  const scheduler=installDreamScheduler(ctx,dreamOptions);
+  scheduler=installDreamScheduler(ctx,dreamOptions);
   features.diagnostics.attach(scheduler);
   installDreamWeb(ctx,{...dreamOptions,scheduler,dream});
 }
@@ -135,6 +136,7 @@ export function registerMemory(ctx, _legacyTagger, ranker, optionsFor = () => ({
     });
   }
   ctx.on('session/event', async (session, event) => {
+    if(!stop.signal.aborted)try{features?.reflection?.observeTurn?.(session,event);}catch(error){warn(error,'reflection');}
     // A new human input reopens capture; if JEV later judges it a prospective
     // opt-out, the evidence ring is dropped and the echoes that follow stay out.
     if(event?.type==='user/message' && event.surfaceOp==='append' && event.sourceEventSeqs===undefined && session?.isOwnSeq?.(event.seq) && humanText(event.data))
