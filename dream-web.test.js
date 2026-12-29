@@ -27,7 +27,8 @@ async function fixture(t) {
   for (const d of [profile, cwd]) mkdirSync(d);
   const handlers = new Map(), agents = new Map(), tasks = new Map(), calls = []; let n = 0, route, record = { kind: 'grant', payload: { version: 1 } };
   const schedule = {
-    async create(req) { const id = 'task-' + (++n); const task = { id, title: req.title, kind: req.timing.kind, timing: req.timing, status: 'active', target: { kind: 'new_once', sessionId: 'reserved-' + id }, scheduledAtLocal: '周日 04:00' }; tasks.set(id, task); return task; },
+    async create(req) { const id = 'task-' + (++n); const task = { id, title: req.title, kind: req.timing.kind, timing: req.timing, status: 'active', target: req.target, scheduledAtLocal: '周日 04:00' }; tasks.set(id, task); return task; },
+    async view({id}) { return tasks.get(id); },
     async list() { return { items: [...tasks.values()] }; },
     async edit({ id, action, patch }) { if (action === 'delete') { tasks.delete(id); return { id, deleted: true }; } const task = tasks.get(id); if (!task) return { id, code: 'schedule_not_found' }; if ('active' in patch) task.status = patch.active ? 'active' : 'paused'; return task; },
     async run({ id }) { calls.push(['run', id]); return tasks.get(id) ?? { id, code: 'schedule_not_found' }; },

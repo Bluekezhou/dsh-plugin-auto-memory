@@ -17,7 +17,7 @@ const save = (store, key, text) => store(key, true, db => applyCurated(db, { act
 function schedule() {
   const tasks = new Map(), calls = []; let n = 0;
   return { tasks, calls,
-    async create(req) { const id = 'task-' + (++n); const task = { id, title: req.title, prompt: req.prompt, kind: req.timing.kind, timing: req.timing, status: 'active', target: { kind: 'new_once', sessionId: 'reserved-' + id, create: req.target.create }, scheduledAtLocal: '周日 04:00' }; tasks.set(id, task); calls.push(['create', req]); return task; },
+    async create(req) { const id = 'task-' + (++n); const task = { id, title: req.title, prompt: req.prompt, kind: req.timing.kind, timing: req.timing, status: 'active', target: req.target, scheduledAtLocal: '周日 04:00' }; tasks.set(id, task); calls.push(['create', req]); return task; },
     async list() { return { items: [...tasks.values()] }; },
     async edit({ id, action, patch }) { calls.push(['edit', id, action, patch]); if (action === 'delete') { tasks.delete(id); return { id, deleted: true }; } const t = tasks.get(id); if (!t) return { id, code: 'schedule_not_found' }; if ('active' in patch) t.status = patch.active ? 'active' : 'paused'; Object.assign(t, { timing: patch.timing ?? t.timing }, patch.target ? { target: patch.target } : {}); if (patch.timing) t.kind = patch.timing.kind; return t; },
     async run({ id }) { calls.push(['run', id]); const t = tasks.get(id); if (!t) return { id, code: 'schedule_not_found' }; if (t.last === 'now') return { id, code: 'schedule_execution_pending' }; t.last = 'now'; return t; },
@@ -75,6 +75,21 @@ test('startup fills eligible workspaces only when enabled and preserves paused t
   assert.equal(task.status,'paused');assert.equal(f.schedule.calls.length,1);
 });
 
+test('startup detaches legacy Dream targets once without resuming, waking or editing unrelated tasks', async t => {
+  const f = fixture(t, {watch:true, config:{enabled:false}});
+  await f.setConfig({tasks:{[f.key]:{id:'project',cwd:f.cwd},system:{id:'system',scope:'system'},[f.thinKey]:{id:'removed',removed:true}}});
+  const legacy = {kind:'session',sessionId:'old'};
+  for (const id of ['project','system','removed','other']) f.schedule.tasks.set(id, {
+    id, status:'paused', kind:'daily', target:id==='system' ? {kind:'new_once',sessionId:'reserved',create:{agentPreset:DREAM_PRESET}} : legacy
+  });
+  f.ready(); f.ready(); await f.scheduler.ensureProjectTasks(f.key);
+  assert.equal(f.schedule.calls.length,2);
+  assert.ok(f.schedule.calls.every(([op,,,patch])=>op==='edit' && Object.keys(patch).join()==='target'));
+  assert.deepEqual(f.schedule.tasks.get('project').target,{kind:'new',create:{cwd:f.cwd,agentPreset:DREAM_PRESET}});
+  assert.deepEqual(f.schedule.tasks.get('system').target,{kind:'new',create:{agentPreset:DREAM_PRESET}});
+  for (const id of ['removed','other']) assert.equal(f.schedule.tasks.get(id).target,legacy);
+});
+
 test('the event gate needs auto-dream on, enough memories, time, change and new sessions', () => {
   const base = { active: 3, leaseOwner: null, leaseUntil: null, retryAfter: null, lastDreamAt: 1000, changesSince: 1, lastStatus: 'committed' }, config = { enabled: true, minHours: 24, minSessions: 5 };
   const now = 1000 + 25 * hour;
@@ -96,6 +111,7 @@ test('reconcile keeps one paused task per partition with enough memories and non
   assert.deepEqual(await f.scheduler.reconcile(), { created: 2 });
   assert.deepEqual((await f.registry()).sort(), [f.key, 'system'].sort());
   const made = f.schedule.calls.filter(c => c[0] === 'create').map(c => c[1]);
+  assert.ok(made.every(r => r.target.kind === 'new'));
   assert.deepEqual(made.map(r => [r.title, r.prompt, r.target.create.agentPreset, r.timing.kind]),
     [['整理记忆 · 系统', '执行一次记忆整理（Dream）。范围：system。', DREAM_PRESET, 'weekly'], ['整理记忆 · P', '执行一次记忆整理（Dream）。范围：project。', DREAM_PRESET, 'weekly']]);
   assert.equal(made[0].target.create.cwd, undefined); assert.ok(made[1].target.create.cwd.endsWith('/p'));
@@ -239,12 +255,13 @@ test('a target the Automation page rewrote without the preset is put back at the
   assert.deepEqual(taskOf('整理记忆 · 系统').target, { kind: 'new', create: { agentPreset: DREAM_PRESET } });
   assert.deepEqual(taskOf('整理记忆 · P').target, { kind: 'new', create: { cwd: f.cwd, agentPreset: DREAM_PRESET } });
   assert.equal(f.lines.filter(l => l.includes('"task-repaired"')).length, 2);
-  // Sound targets, a session-bound one included, are left alone.
+  // A session-bound target is detached, but a correct target is left alone.
   const repairs = () => f.schedule.calls.filter(c => c[0] === 'edit' && c[3]?.target?.create?.agentPreset === DREAM_PRESET).length;
   const before = repairs();
   await f.schedule.edit({ id: taskOf('整理记忆 · P').id, action: 'update', patch: { target: { kind: 'session', sessionId: 'reserved' } } });
   await f.scheduler.reconcile();
-  assert.equal(repairs(), before);
+  assert.equal(repairs(), before + 1);
+  assert.equal(taskOf('整理记忆 · P').target.kind, 'new');
 });
 
 test('a target changed after the last reconciliation is checked right before the wake-up is delivered', async t => {
@@ -260,7 +277,9 @@ test('a target changed after the last reconciliation is checked right before the
   assert.deepEqual(task.target, { kind: 'new', create: { agentPreset: DREAM_PRESET } });
   // A repair the schedule refuses ends the request before any delivery.
   const runs = f.schedule.calls.filter(c => c[0] === 'run').length;
-  task.target = { kind: 'new', create: {} };
+  task.target = { kind: 'session', sessionId: 'old' };
+  f.schedule.edit = async () => ({code:'schedule_conflict'});
+  assert.equal(await f.scheduler.manualRun('system'), 'target-unrepaired');
   f.schedule.edit = async () => { throw new Error('storage down'); };
   assert.equal(await f.scheduler.manualRun('system'), 'target-unrepaired');
   assert.equal(f.schedule.calls.filter(c => c[0] === 'run').length, runs);
