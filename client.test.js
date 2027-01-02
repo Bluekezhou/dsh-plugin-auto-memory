@@ -463,6 +463,36 @@ test('batch synthesis pins the displayed route, requires separate automatic cons
   assert.equal(nodes(history,'details').length, 0);
 });
 
+test('collection progress, capacity warnings and backlog acceleration use explicit project consent', async () => {
+  const {react,draw}=formHooks();
+  const code=await readFile(new URL('./ui/reflection.js',import.meta.url),'utf8');
+  const ReflectionPanel=vm.runInNewContext(`${code}\nReflectionPanel`,{React:react,h:react.createElement});
+  const posts=[], state=[{since:1,automatic:false,adaptive:false,revision:8,count:399,capacity:500,highWater:400,processed:43,items:[]}];
+  let data=state[0];
+  const call=async(action,input)=>{
+    if(action==='list')return data;
+    posts.push([action,{...input}]);
+    data={...data,adaptive:input.adaptive,revision:data.revision+1};
+    return {ok:true};
+  };
+  const panel=(lang='zh')=>draw(ReflectionPanel,{call,scope:'project',lang},state);
+  const button=label=>nodes(panel(),'button').find(b=>b.children.includes(label));
+  assert.match(JSON.stringify(panel()),/已采集 399 \/ 500 条.*已复核 43 条 · 待复核 356 条/);
+  assert.doesNotMatch(JSON.stringify(panel()),/采集池已使用|积压加速|NaN|undefined/);
+  data.synthesis=true;data.count=400;
+  assert.match(JSON.stringify(panel()),/待确认依据独立保留.*最长 30 天.*已归纳 43 条 · 待归纳 357 条.*采集池已使用 80%/);
+  data.automatic=true;
+  assert.match(JSON.stringify(panel()),/积压加速已关闭.*不足 48 条为 12 小时.*48–119 条为 6 小时.*120–239 条为 3 小时.*240 条起为 1 小时.*预算.*费用/);
+  await button('允许积压加速').props.onClick();
+  data.count=500;
+  assert.match(JSON.stringify(panel()),/采集池已满.*继续采集.*积压加速已开启/);
+  assert.match(JSON.stringify(panel('en')),/Pool full.*Backlog acceleration on.*increase model costs/);
+  await button('关闭积压加速').props.onClick();
+  assert.deepEqual(posts,[['configure',{adaptive:true,revision:8}],['configure',{adaptive:false,revision:9}]]);
+  delete data.adaptive; delete data.processed;
+  assert.doesNotMatch(JSON.stringify(panel()),/NaN|undefined|积压加速/);
+});
+
 test('related context requires separate consent and assistant replies never count as evidence', async () => {
   const { react, draw } = formHooks();
   const code = await readFile(new URL('./ui/reflection.js', import.meta.url), 'utf8');

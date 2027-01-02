@@ -158,7 +158,8 @@ test('archive, no-store and expiry invalidate pending and in-flight work',async 
   const [item]=(await f.handle('list')).items;
   f.registry.archivedSessionIds.push(f.b.id);assert.ok((await f.handle('accept',item)).error);
   assert.equal((await f.handle('list')).count,1);
-  f.time+=14*86400000;assert.equal((await f.handle('list')).count,0);
+  f.time+=14*86400000;assert.equal((await f.handle('list')).count,1);
+  f.time+=16*86400000;assert.equal((await f.handle('list')).count,0);
 });
 
 test('fail closed on missing registry, paused policy, network errors; no automatic retry',async t=>{
@@ -196,6 +197,66 @@ test('do not restore a matching archived or retired note from observations',asyn
 });
 
 const auto=f=>f.feature.review(f.key,{automatic:true});
+function fillPool(f,n){
+  for(let i=0;i<n;i++)assert.ok(f.add(f.context.session,1000+i,`独立学习样例编号 ${i}`));
+}
+test('upgrade keeps previous pending receipts and never opts an existing project into acceleration',async t=>{
+  const f=fixture(t);await f.enable();await toggle(f);f.pair();await f.handle('review');
+  const [item]=(await f.handle('list')).items;
+  f.db.exec('DROP TABLE reflection_held; DROP TABLE reflection_outcome; DROP TABLE reflection_evictions; DROP TABLE reflection_adaptive');
+  f.restart();const list=await f.handle('list');
+  assert.equal(list.automatic,true);assert.equal(list.adaptive,false);assert.equal(list.count,2);
+  assert.deepEqual(list.items,[item]);assert.equal((await f.handle('accept',item)).status,'saved');
+});
+test('capacity evicts processed first, keeps an unreviewed backlog and counts unavoidable loss',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);
+  f.add(f.a,1,'历史未处理消息。');f.add(f.a,2,'已处理的消息。');
+  f.db.exec('UPDATE reflection_signal SET checked=2 WHERE id=2');
+  fillPool(f,499);
+  const state=await f.handle('list');assert.equal(state.count,500);assert.equal(state.processed,0);
+  assert.equal(f.db.prepare('SELECT min(id) n FROM reflection_signal').get().n,1);
+  f.add(f.a,3,'最新一条消息。');
+  assert.equal(f.db.prepare('SELECT min(id) n FROM reflection_signal').get().n,3);
+  assert.deepEqual({...f.db.prepare('SELECT processed,unprocessed FROM reflection_evictions').get()},{processed:1,unprocessed:1});
+});
+test('rotated synthesis evidence survives restart, is not resent, and is released on approval',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);await setContext(f,true);
+  answered(f,1,design,'采用约定配色。');
+  f.answers=[{text:design,kind:'design',refs:[1]}];await f.handle('review');
+  const [item]=(await f.handle('list')).items;
+  fillPool(f,500);f.restart();
+  const list=await f.handle('list');assert.equal(list.count,500);assert.equal(list.processed,0);
+  assert.deepEqual(list.items,[item]);assert.equal(list.items[0].evidence[0].context,'采用约定配色。');
+  f.answers=[];await f.handle('review');assert.ok(f.requests[1].rows.every(r=>!r.context && r.text!==design));
+  assert.equal((await f.handle('accept',item)).status,'saved');
+  for(const table of ['reflection_held','reflection_dependencies','reflection_reply'])assert.equal(f.db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n,0);
+  assert.equal(f.db.prepare('SELECT result FROM reflection_outcome').get().result,'saved');
+});
+test('JEV evidence survives rotation but not no-store, and disabling collection purges outcomes',async t=>{
+  const f=fixture(t);await f.enable();f.pair();await f.handle('review');
+  const [item]=(await f.handle('list')).items;fillPool(f,499);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM reflection_held').get().n,1);
+  assert.deepEqual((await f.handle('list')).items,[item]);
+  f.feature.forget(f.b);assert.ok((await f.handle('accept',item)).error);
+  assert.equal(f.db.prepare('SELECT result FROM reflection_outcome').get().result,'invalidated');
+  await f.handle('configure',{enabled:false});
+  for(const table of ['reflection_held','reflection_outcome','reflection_evictions'])assert.equal(f.db.prepare(`SELECT count(*) n FROM ${table}`).get().n,0);
+});
+test('evidence expiry uses original observation, not the time of rotation',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);f.add(f.a,1,design);
+  f.answers=[{text:design,kind:'design',refs:[1]}];await f.handle('review');
+  f.time+=29*86400000;fillPool(f,500);assert.equal((await f.handle('list')).items.length,1);
+  f.time+=86400000;assert.equal((await f.handle('list')).items.length,0);
+  assert.equal(f.db.prepare('SELECT result FROM reflection_outcome').get().result,'expired');
+});
+test('incoming messages cannot displace a batch while its model request is in flight',async t=>{
+  const f=fixture(t);await f.enable();await enableSynthesis(f);f.add(f.a,1,design);fillPool(f,499);
+  f.answers=[{text:design,kind:'design',refs:[1]}];f.during=()=>f.add(f.a,2,'模型调用期间的新消息。');
+  assert.equal((await f.handle('review')).added,1);
+  const list=await f.handle('list');assert.equal(list.count,500);assert.equal(list.processed,24);
+  assert.equal((await f.handle('reject',list.items[0])).status,'rejected');
+  assert.equal(f.db.prepare('SELECT result FROM reflection_outcome').get().result,'rejected');
+});
 async function enableSynthesis(f){
   f.requests=[];
   f.services={agents:{get:()=>({model:{current:()=>({provider:'fixture',model:'batch'})}})},

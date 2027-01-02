@@ -826,6 +826,9 @@ window.__ModuleLoader__.load({
       const button=(label,action,input)=>h('button',{type:'button',disabled:busy,onClick:()=>run(action,input)},label);
       const row={display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'};
       const enabled=data?.since!=null, synthesis=data?.synthesis===true;
+      const adaptive=data?.automatic===true && data.adaptive===true;
+      const capacity=data?.capacity??500, highWater=data?.highWater??400;
+      const progress=enabled && Number.isInteger(data.processed) && data.processed>=0 && data.processed<=data.count;
       const pairCategories={preference:t('重复偏好','Repeated preference'),correction:t('明确纠正','Correction'),experience:t('用户报告验证的经验','User-reported successful practice')};
       const categories={...pairCategories,business:t('业务规则','Business rule'),architecture:t('架构决策','Architecture decision'),
         design:t('设计决策','Design decision'),knowledge:t('项目知识','Project knowledge'),workflow:t('工作流程','Workflow')};
@@ -838,8 +841,13 @@ window.__ModuleLoader__.load({
         error?h('p',{role:'alert'},t('学习历史刷新失败：','History refresh failed: '),error):enabled?h(ReflectionHistory,{data,t,categories:pairCategories}):data&&h('p',null,status.disabled));
       return h('section',{'aria-busy':busy,style:{overflowWrap:'anywhere'}},
         tabs,
-        h('p',null,t('默认仅采集开启后通过隐私检查的本项目用户短消息，最多保留 96 条、14 天。不读取旧会话。默认发送跨会话原文给 JEV 逐对复核。模型调用可能产生费用；逐条确认才写入。',
-          'By default, only new, privacy-screened short user messages from this project are collected (up to 96 for 14 days). No history scanning. JEV reviews pairs of original messages across sessions by default. Model calls may incur costs. Only approved items are saved.')),
+        h('p',null,t(`仅采集开启后通过隐私检查的用户短消息，每项目最多 ${capacity} 条、30 天。满额优先移出已处理的消息，待确认依据独立保留，自原消息采集起最长 30 天。不回读旧会话。默认由 JEV 跨会话逐对复核，模型调用可能计费。`,
+          `Up to ${capacity} privacy-screened messages per project for 30 days. Processed messages are evicted first. Pending evidence is kept separately for up to 30 days from original collection. No history scanning. JEV reviews pairs across sessions by default. Model calls may incur costs.`)),
+        enabled&&h('div',null,
+          h('strong',null,t(`已采集 ${data.count} / ${capacity} 条 · 待确认 ${data.items.length} 条`,`${data.count} / ${capacity} collected · ${data.items.length} pending approval`)),
+          progress&&h('div',null,t(`已${synthesis?'归纳':'复核'} ${data.processed} 条 · 待${synthesis?'归纳':'复核'} ${data.count-data.processed} 条`,`${data.processed} processed · ${data.count-data.processed} unprocessed`)),
+          data.count>=highWater&&h('div',{role:'status'},data.count>=capacity?t('采集池已满，仍会继续采集并淘汰旧消息。','Pool full. New messages will continue to replace older ones.'):t('采集池已使用 80% 以上。','The pool is at least 80% full.')),
+          h('small',{className:'am-muted'},t('按当前模式统计，已发送但失败的批次计入已处理。确认只新增，不替换旧记忆。','Counts use the current mode and include failed submissions as processed. Approval adds a note without replacing existing ones.'))),
         data&&h('strong',null,!enabled?t('采集关闭。开启后仅手动复核会发送原文，自动复核需另行授权。','Collection off. Only manual review sends text unless you separately enable automatic review.'):
           data.automatic?t('采集已开启 · 自动复核已开启','Collection on · Automatic review on'):t('采集已开启 · 仅手动复核','Collection on · Manual review only')),
         h('div',{style:row},data&&(!enabled?button(t('允许本项目采集，手动复核','Allow collection for manual review'),'configure',{enabled:true}):
@@ -865,12 +873,16 @@ window.__ModuleLoader__.load({
             'Only eligible user messages collected after opt-in can include the assistant’s final plain-text reply from the same turn. Replies over 600 characters are skipped entirely. No history is read. Manual synthesis and any authorized automatic synthesis send these replies to the bound model and may incur costs. Replies are context, not evidence.')),
           context&&h('p',null,t('关闭将清除暂存的回复及依赖这些回复的待确认建议。','Turning this off clears stored replies and pending suggestions that depend on them.')),
           button(context?t('关闭并清除相关上下文','Disable and clear related context'):t('允许使用相关上下文','Allow related context'),'configure',{context:!context})),
-        enabled&&h('p',null,t('自动复核单独授权，不依赖 Dream。仅使用开启后采集的新消息。新增 20 条、新信号来自 3 个会话或发现纠正线索时，在业务轮次结束或项目 Dream 开始时分批复核，每 12 小时最多一批。关闭自动复核不清空信号，仍可手动复核。',
-          'Automatic review is independent of Dream and only uses messages collected after you enable it. At turn end or project Dream start, 20 new signals, signals from 3 sessions, or a possible correction open a review window. At most one batch per 12 hours. Turning it off keeps signals for manual review.')),
+        enabled&&h('p',null,t(`自动复核仅处理授权后采集的消息。新增 20 条、来自 3 个会话、出现纠正线索，或已采集达 ${highWater} 条（80%）且有可用新消息时，可在业务轮次结束或项目 Dream 开始时触发。默认每 12 小时最多一批，受预算限制。`,
+          `Automatic review only uses messages collected after opt-in. At turn end or project Dream start, check for 20 new messages, 3 sessions, corrections, or ${highWater} collected (80%) with eligible new messages. By default, at most one batch per 12 hours, subject to budget.`)),
         enabled&&button(data.automatic?t('关闭自动复核','Disable automatic review'):synthesis?t('允许自动复核并批量归纳','Allow automatic review with synthesis'):t('允许自动发送给 JEV 复核','Allow automatic JEV review'),'configure',{automatic:!data.automatic}),
+        enabled&&data.automatic&&typeof data.adaptive==='boolean'&&h('article',{style:{marginBlock:14}},
+          h('strong',null,adaptive?t('积压加速已开启','Backlog acceleration on'):t('积压加速已关闭','Backlog acceleration off')),
+          h('p',{className:'am-muted'},t('按可自动处理的积压量调整最短间隔：不足 48 条为 12 小时，48–119 条为 6 小时，120–239 条为 3 小时，240 条起为 1 小时。仍需满足触发和预算条件，可能增加模型费用。',
+            'Minimum interval by eligible backlog: under 48 messages, 12 hours; 48–119, 6 hours; 120–239, 3 hours; 240 or more, 1 hour. Triggers and budgets still apply. This may increase model costs.')),
+          button(adaptive?t('关闭积压加速','Disable backlog acceleration'):t('允许积压加速','Allow backlog acceleration'),'configure',{adaptive:!adaptive})),
         enabled&&data.lastAutomaticAt&&h('p',null,t('上次自动复核：','Last automatic review: '),new Date(data.lastAutomaticAt).toLocaleString()),
         h('p',{role:'status'},busy?t('处理中…','Working…'):notice),error&&h('p',{role:'alert'},error),
-        enabled&&h('p',null,t(`已采集 ${data.count} 条 · 待确认 ${data.items.length} 条。确认只新增，不替换旧记忆。`,`${data.count} collected · ${data.items.length} pending. Approval adds a note without replacing existing ones.`)),
         enabled&&data.items.map(item=>h('article',{key:item.token,style:{marginBlock:14}},
           h('strong',null,item.synthesized&&t('模型归纳 · ','Model synthesis · '),categories[item.kind]),
           h('p',{style:{whiteSpace:'pre-wrap'}},item.text),
